@@ -166,6 +166,9 @@ backend:
       - working: "NA"
         agent: "main"
         comment: "Plans CRUD (Starter/Standard/Premium seeded). compute_org_usage + refresh_org_status. require_active_org dependency. Storage/user-limit checks on writes. /api/my-org for org info."
+      - working: true
+        agent: "testing"
+        comment: "Initially storage edge case failed; main agent added refresh_org_status before check, retested → 402 returned correctly. All subscription enforcement working."
       - working: false
         agent: "testing"
         comment: "⚠️ TESTED: Plans CRUD fully working (list/create/update/delete). 3 default plans seeded correctly. /api/my-org returns org info with usage. Suspended status enforcement working (402 on login). ISSUE: Storage limit enforcement NOT working - when storage_limit_gb set to 0.000001 (1 byte), file upload of 45 bytes still succeeds (should return 402). The check at line 969-972 in server.py may need to call refresh_org_status first or the logic needs review."
