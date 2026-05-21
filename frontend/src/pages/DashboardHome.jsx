@@ -29,7 +29,7 @@ export default function DashboardHome() {
           <h1 className="font-display text-4xl md:text-5xl font-black text-[#0f172a] mt-2">Dashboard Overview</h1>
           <p className="text-slate-500 mt-2 max-w-xl">Real-time pulse of your school's staff vault.</p>
         </div>
-        <Link to="/add-staff" className="inline-flex items-center gap-2 px-5 h-11 rounded-lg bg-[#1a3c5a] hover:bg-[#112a40] text-white text-sm font-semibold transition" data-testid="quick-add-staff">
+        <Link to="/app/add-staff" className="inline-flex items-center gap-2 px-5 h-11 rounded-lg bg-[#1a3c5a] hover:bg-[#112a40] text-white text-sm font-semibold transition" data-testid="quick-add-staff">
           <Users className="w-4 h-4" /> Add New Staff
         </Link>
       </div>
@@ -37,16 +37,16 @@ export default function DashboardHome() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-8">
         <StatCard icon={Users} label="Total Staff" value={stats?.total_staff} accent={{ bg: "#eff6ff", fg: "#1a3c5a" }} testid="stat-total" />
         <StatCard icon={FileCheck2} label="Total Documents" value={stats?.total_documents} accent={{ bg: "#ecfeff", fg: "#0e7490" }} testid="stat-documents" />
-        <Link to="/pending-docs" className="block" data-testid="stat-pending-link">
+        <Link to="/app/pending-docs" className="block" data-testid="stat-pending-link">
           <StatCard icon={AlertTriangle} label="Pending Submissions" value={stats?.pending} accent={{ bg: "#fef3c7", fg: "#b45309" }} testid="stat-pending" />
         </Link>
-        <Link to="/issued-docs" className="block">
+        <Link to="/app/issued-docs" className="block">
           <StatCard icon={FileSymlink} label="Issued Documents" value={stats?.issued} accent={{ bg: "#fce7f3", fg: "#be185d" }} testid="stat-issued" />
         </Link>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Link to="/records/active" className="vault-card p-6 group" data-testid="card-active">
+        <Link to="/app/records/active" className="vault-card p-6 group" data-testid="card-active">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><UserCheck className="w-5 h-5" /></div>
             <div className="text-sm font-semibold text-slate-700">Active Staff</div>
@@ -55,7 +55,7 @@ export default function DashboardHome() {
           <div className="text-xs text-slate-500 mt-1">Currently working</div>
           <div className="mt-4 inline-flex items-center gap-1 text-xs text-[#1a3c5a] group-hover:gap-2 transition-all">View list <ArrowRight className="w-3 h-3" /></div>
         </Link>
-        <Link to="/records/inactive" className="vault-card p-6 group" data-testid="card-inactive">
+        <Link to="/app/records/inactive" className="vault-card p-6 group" data-testid="card-inactive">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center"><UserX className="w-5 h-5" /></div>
             <div className="text-sm font-semibold text-slate-700">Inactive Staff</div>
@@ -64,7 +64,7 @@ export default function DashboardHome() {
           <div className="text-xs text-slate-500 mt-1">Have left the school</div>
           <div className="mt-4 inline-flex items-center gap-1 text-xs text-[#1a3c5a] group-hover:gap-2 transition-all">View list <ArrowRight className="w-3 h-3" /></div>
         </Link>
-        <Link to="/backup" className="vault-card p-6 group" data-testid="card-backup">
+        <Link to="/app/backup" className="vault-card p-6 group" data-testid="card-backup">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><Archive className="w-5 h-5" /></div>
             <div className="text-sm font-semibold text-slate-700">Data Backup</div>

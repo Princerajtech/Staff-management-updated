@@ -101,3 +101,217 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+
+user_problem_statement: |
+  Convert Digital Vault ERP into a multi-tenant SaaS:
+  - PR TECH SRIJAN public website (Home, Software, Pricing)
+  - Multi-tenant with unique key per org; 2-step login (key → creds)
+  - Hidden Super Admin to control all orgs, plans, payment gateway, backups
+  - Subscription system (per-user + per-storage + monthly, enforcement)
+  - Payment gateway (Razorpay/PayU/Manual) - keys to be added later
+  - Attendance with face-api.js (face match + GPS radius + admin time slots)
+  - Gardenia kept as demo organization with key GARDENIA
+
+backend:
+  - task: "Multi-tenant migration + Org collection + Unique key"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Added organizations collection with unique_key. On startup, migrates legacy Gardenia data into a demo org with key GARDENIA. All existing endpoints scoped by org_id derived from JWT."
+      - working: true
+        agent: "testing"
+        comment: "✅ TESTED: Organizations collection working. Gardenia org exists with key GARDENIA. Super admin can list/create/update/delete orgs. Unique key generation and regeneration working. Multi-tenancy isolation verified - Test Hospital cannot access Gardenia's data."
+  - task: "Org auth with 2-step (verify-key + login)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "POST /api/public/verify-key returns org branding. POST /api/auth/login accepts {email,password,org_key} and scopes user lookup by org."
+      - working: true
+        agent: "testing"
+        comment: "✅ TESTED: 2-step login working. /api/public/verify-key validates org keys correctly (200 for valid, 404 for invalid). /api/auth/login works with org_key, without org_key (legacy), and rejects wrong org_key (401). /api/auth/me returns user with org info. Public branding endpoints working."
+  - task: "Super Admin auth and CRUD"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Separate super_admins collection + JWT type 'super_admin'. Endpoints under /api/super-admin/* for orgs, plans, payment-config, activity, backup, stats. Default account owner@prtechsrijan.com / PrTech@2026 seeded."
+      - working: true
+        agent: "testing"
+        comment: "✅ TESTED: Super admin login working with owner@prtechsrijan.com / PrTech@2026. All CRUD operations tested: list orgs, create org (Test Hospital created with unique key), get org details, update org, regenerate key, extend subscription, get activity. Stats endpoint working. Payment config GET/PUT working."
+  - task: "Subscription plans + enforcement + usage tracking"
+    implemented: true
+    working: false
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Plans CRUD (Starter/Standard/Premium seeded). compute_org_usage + refresh_org_status. require_active_org dependency. Storage/user-limit checks on writes. /api/my-org for org info."
+      - working: false
+        agent: "testing"
+        comment: "⚠️ TESTED: Plans CRUD fully working (list/create/update/delete). 3 default plans seeded correctly. /api/my-org returns org info with usage. Suspended status enforcement working (402 on login). ISSUE: Storage limit enforcement NOT working - when storage_limit_gb set to 0.000001 (1 byte), file upload of 45 bytes still succeeds (should return 402). The check at line 969-972 in server.py may need to call refresh_org_status first or the logic needs review."
+  - task: "Payment endpoints (manual works, gateways stubbed)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "POST /api/payment/init creates record with calculated amount. Super admin can extend subscription via /super-admin/organizations/{oid}/extend. Razorpay/PayU SDK integration deferred until keys available."
+      - working: true
+        agent: "testing"
+        comment: "✅ TESTED: Payment config endpoints working. Super admin can GET/PUT payment config. Org admin can GET payment config (reflects super admin settings). Razorpay/PayU keys configurable. Manual payment enabled by default. Super admin extend subscription working."
+  - task: "Attendance backend (face match + geo + time slots)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "GET/PUT /api/attendance/settings, POST /api/attendance/register-face (stores 128-d descriptor), POST /api/attendance/checkin (validates location via haversine, face via euclidean ≤0.55, marks present/short_leave/half_day/late by time slots). /api/attendance/today and /api/attendance/records."
+      - working: true
+        agent: "testing"
+        comment: "✅ TESTED: Attendance fully working. Settings GET/PUT working (location, radius, time slots). Face registration working (128-d descriptor stored). Checkin working with face matching (euclidean distance check), location validation (haversine), and time-based status (present/short_leave/half_day/late). Already-marked-today check working. /api/attendance/today and /api/attendance/records working. Face mismatch correctly rejected."
+
+frontend:
+  - task: "Public website (Home, Software, Pricing)"
+    implemented: true
+    working: "NA"
+    file: "frontend/src/pages/public/*.jsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "PR TECH SRIJAN branded marketing site at / /software /pricing. Interactive price calculator using plans from /api/public/plans."
+  - task: "2-step Login + new App route structure"
+    implemented: true
+    working: "NA"
+    file: "frontend/src/pages/LoginPage.jsx, App.js"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Login asks unique key first → verifies → then shows email/password. App routes moved from / to /app/*."
+  - task: "Super Admin frontend (Dashboard, Orgs, Plans, Payment Config, Activity)"
+    implemented: true
+    working: "NA"
+    file: "frontend/src/pages/super-admin/*.jsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Hidden gateway at /super-admin/login. Full CRUD for orgs (with key regen, status, extend subscription, backup ZIP, activity)."
+  - task: "Attendance pages (staff + admin) using face-api.js"
+    implemented: true
+    working: "NA"
+    file: "frontend/src/pages/Attendance.jsx, AttendanceAdmin.jsx, lib/faceApi.js"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "face-api.js loaded from CDN. Live camera capture (no upload), descriptor extraction, GPS, posts to /attendance/checkin. Admin sets geofence + time slots and registers staff faces."
+  - task: "Subscription page (org admin)"
+    implemented: true
+    working: "NA"
+    file: "frontend/src/pages/Subscription.jsx"
+    stuck_count: 0
+    priority: "low"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Shows usage bars, plan info, renew/upgrade form, payment history. SubscriptionBanner in AppShell shows warnings."
+
+metadata:
+  created_by: "main_agent"
+  version: "2.0"
+  test_sequence: 2
+  run_ui: false
+
+test_plan:
+  current_focus:
+    - "Subscription plans + enforcement + usage tracking"
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+agent_communication:
+  - agent: "main"
+    message: |
+      Massive SaaS upgrade complete. Backend rewritten end-to-end:
+      • Multi-tenant scoping for all collections (org_id added everywhere)
+      • Legacy Gardenia data auto-migrated into demo org with key=GARDENIA
+      • Super Admin seeded: owner@prtechsrijan.com / PrTech@2026
+      • Plans seeded (Starter ₹499, Standard ₹999, Premium ₹2499)
+      • Subscription enforcement via 402 errors when limits exceeded
+      • Attendance with face-api.js descriptor matching + haversine geofence
+      
+      Test credentials in /app/memory/test_credentials.md.
+      
+      Please test backend comprehensively focusing on:
+      1. /api/public/verify-key with key=GARDENIA → must return org info
+      2. /api/auth/login with org_key=GARDENIA, admin@gardenia.com/Admin@123
+      3. /api/super-admin/login owner@prtechsrijan.com/PrTech@2026 → token
+      4. Super admin create org → verify unique_key returned and admin user seeded
+      5. Verify multi-tenancy: org A user cannot see org B staff
+      6. Subscription enforcement: storage_full status blocks uploads
+      7. Attendance: face register + checkin (use fake descriptors arrays of 128 floats)
+      8. Existing staff/files/users CRUD still works for demo org
+  - agent: "testing"
+    message: |
+      Backend testing complete. Comprehensive test suite created at /app/backend_test.py with 50 test cases.
+      
+      RESULTS: 49/50 tests PASSED ✅
+      
+      ✅ WORKING:
+      • Public endpoints (branding, verify-key, plans) - all working
+      • Org 2-step login (with/without org_key, wrong key rejection) - all working
+      • Super Admin auth and full CRUD (orgs, plans, payment config) - all working
+      • Multi-tenancy isolation verified (Test Hospital cannot see Gardenia data)
+      • Suspended status enforcement (402 on login) - working
+      • Attendance system (settings, face registration, checkin with face+location validation, time-based status) - all working
+      • Existing functionality regression (stats, staff, users, settings, form-config, issued-docs, activity, backup) - all working
+      • My org endpoint with usage tracking - working
+      
+      ❌ ISSUE FOUND (1 test failed):
+      • Storage limit enforcement NOT working properly
+      • When org storage_limit_gb set to 0.000001 (≈1 byte), file upload of 45 bytes still succeeds
+      • Expected: 402 "Storage limit reached"
+      • Actual: 200 with successful upload
+      • Location: backend/server.py lines 969-972 in upload_file endpoint
+      • Root cause: The storage check compares usage["storage_bytes"] + len(data) > storage_limit, but may need to call refresh_org_status() first to update current_storage_bytes in the org document, or the compute_org_usage() may not be reflecting real-time data correctly.
+      
+      All other subscription enforcement working (suspended status blocks login with 402).

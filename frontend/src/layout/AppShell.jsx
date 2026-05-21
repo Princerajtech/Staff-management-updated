@@ -1,23 +1,63 @@
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useNavigate, Link } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { useAuth, hasPerm } from "@/context/AuthContext";
 import { useBranding, logoUrl } from "@/context/BrandingContext";
-import { ShieldCheck, LayoutDashboard, UserPlus, Users, UserCheck, UserX, Archive, Trash2, KeySquare, LogOut, BadgeCheck, FileSymlink, History, SlidersHorizontal, Settings as SettingsIcon, AlertTriangle } from "lucide-react";
+import api from "@/lib/api";
+import { ShieldCheck, LayoutDashboard, UserPlus, Users, UserCheck, UserX, Archive, Trash2, KeySquare, LogOut, BadgeCheck, FileSymlink, History, SlidersHorizontal, Settings as SettingsIcon, AlertTriangle, Calendar, CreditCard, MapPin } from "lucide-react";
 
 const allItems = [
-  { to: "/", end: true, label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", perm: null },
-  { to: "/add-staff", label: "Add Staff", icon: UserPlus, testid: "nav-add-staff", perm: "can_add_staff" },
-  { to: "/records", label: "Staff Records", icon: Users, testid: "nav-records", perm: "can_view_records" },
-  { to: "/records/active", label: "Active Staff", icon: UserCheck, testid: "nav-active", perm: "can_view_records" },
-  { to: "/records/inactive", label: "Inactive Staff", icon: UserX, testid: "nav-inactive", perm: "can_view_records" },
-  { to: "/pending-docs", label: "Pending Docs", icon: AlertTriangle, testid: "nav-pending", perm: "can_view_records" },
-  { to: "/issued-docs", label: "Issued Docs", icon: FileSymlink, testid: "nav-issued", perm: "can_issue_docs" },
-  { to: "/backup", label: "Data Backup", icon: Archive, testid: "nav-backup", perm: "can_backup" },
-  { to: "/recycle-bin", label: "Recycle Bin", icon: Trash2, testid: "nav-recycle", perm: "can_restore" },
-  { to: "/users", label: "User Control", icon: KeySquare, testid: "nav-users", perm: "can_manage_users", adminOnly: true },
-  { to: "/activity", label: "Activity History", icon: History, testid: "nav-activity", perm: "can_view_activity", adminOnly: true },
-  { to: "/form-builder", label: "Form Builder", icon: SlidersHorizontal, testid: "nav-form-builder", perm: null, adminOnly: true },
-  { to: "/settings", label: "Control Panel", icon: SettingsIcon, testid: "nav-settings", perm: null, adminOnly: true },
+  { to: "/app", end: true, label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", perm: null },
+  { to: "/app/attendance", label: "Mark Attendance", icon: Calendar, testid: "nav-attendance", perm: "can_mark_attendance" },
+  { to: "/app/add-staff", label: "Add Staff", icon: UserPlus, testid: "nav-add-staff", perm: "can_add_staff" },
+  { to: "/app/records", label: "Staff Records", icon: Users, testid: "nav-records", perm: "can_view_records" },
+  { to: "/app/records/active", label: "Active Staff", icon: UserCheck, testid: "nav-active", perm: "can_view_records" },
+  { to: "/app/records/inactive", label: "Inactive Staff", icon: UserX, testid: "nav-inactive", perm: "can_view_records" },
+  { to: "/app/pending-docs", label: "Pending Docs", icon: AlertTriangle, testid: "nav-pending", perm: "can_view_records" },
+  { to: "/app/issued-docs", label: "Issued Docs", icon: FileSymlink, testid: "nav-issued", perm: "can_issue_docs" },
+  { to: "/app/backup", label: "Data Backup", icon: Archive, testid: "nav-backup", perm: "can_backup" },
+  { to: "/app/recycle-bin", label: "Recycle Bin", icon: Trash2, testid: "nav-recycle", perm: "can_restore" },
+  { to: "/app/attendance-admin", label: "Attendance Admin", icon: MapPin, testid: "nav-attendance-admin", perm: "can_manage_attendance", adminOnly: true },
+  { to: "/app/users", label: "User Control", icon: KeySquare, testid: "nav-users", perm: "can_manage_users", adminOnly: true },
+  { to: "/app/activity", label: "Activity History", icon: History, testid: "nav-activity", perm: "can_view_activity", adminOnly: true },
+  { to: "/app/form-builder", label: "Form Builder", icon: SlidersHorizontal, testid: "nav-form-builder", perm: null, adminOnly: true },
+  { to: "/app/subscription", label: "Subscription", icon: CreditCard, testid: "nav-subscription", perm: null, adminOnly: true },
+  { to: "/app/settings", label: "Control Panel", icon: SettingsIcon, testid: "nav-settings", perm: null, adminOnly: true },
 ];
+
+function SubscriptionBanner({ user }) {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    api.get("/my-org").then(r => setInfo(r.data)).catch(() => {});
+  }, []);
+  if (!info) return null;
+  const o = info.org;
+  const status = o.status;
+  const storagePct = (info.usage?.storage_bytes || 0) / (info.storage_limit_bytes || 1) * 100;
+  const userPct = (info.usage?.user_count || 0) / (info.user_limit || 1) * 100;
+  let warn = null;
+  if (status === "suspended") warn = { text: "Organization suspended. Contact PR TECH SRIJAN.", color: "red" };
+  else if (status === "payment_due") warn = { text: "Subscription expired. Renew to continue.", color: "amber" };
+  else if (status === "storage_full") warn = { text: "Storage limit reached. Upgrade to upload more.", color: "orange" };
+  else if (status === "user_limit_exceeded") warn = { text: "User limit exceeded.", color: "orange" };
+  else if (storagePct > 90) warn = { text: `Storage almost full (${storagePct.toFixed(0)}%).`, color: "amber" };
+  else if (userPct >= 100) warn = { text: "User slots full. Add more by upgrading.", color: "amber" };
+  if (!warn) return null;
+  const colorMap = {
+    red: "bg-red-100 text-red-800 border-red-300",
+    amber: "bg-amber-100 text-amber-800 border-amber-300",
+    orange: "bg-orange-100 text-orange-800 border-orange-300",
+  };
+  return (
+    <div className={`px-5 py-2 text-sm border-b ${colorMap[warn.color]}`} data-testid="sub-banner">
+      <div className="flex items-center justify-between gap-3 max-w-[1400px] mx-auto">
+        <div className="flex items-center gap-2"><AlertTriangle className="w-4 h-4" /><span>{warn.text}</span></div>
+        {user?.role === "admin" && (
+          <Link to="/app/subscription" className="font-semibold underline">Manage Subscription</Link>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function AppShell() {
   const { user, logout } = useAuth();
@@ -42,10 +82,13 @@ export default function AppShell() {
                 : <ShieldCheck className="w-6 h-6 text-amber-300" />}
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] tracking-[0.25em] uppercase text-amber-200/80 truncate">{brand.school_name || "Gardenia"}</div>
+              <div className="text-[10px] tracking-[0.25em] uppercase text-amber-200/80 truncate">{brand.school_name || user?.org_name || "Organization"}</div>
               <div className="font-display font-extrabold text-lg leading-tight truncate" data-testid="sidebar-school-name">{brand.school_tagline || "Digital Vault"}</div>
             </div>
           </div>
+          {user?.org_key && (
+            <div className="mt-3 text-[10px] tracking-[0.25em] uppercase text-amber-200/70 font-mono">KEY: {user.org_key}</div>
+          )}
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
@@ -80,6 +123,7 @@ export default function AppShell() {
       </aside>
 
       <main className="ml-[260px] min-h-screen overflow-x-hidden">
+        <SubscriptionBanner user={user} />
         <Outlet />
       </main>
     </div>

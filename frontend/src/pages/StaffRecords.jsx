@@ -150,7 +150,7 @@ export default function StaffRecords({ filter = "all" }) {
               {loading && <tr><td colSpan="8" className="p-8 text-center text-slate-400">Loading…</td></tr>}
               {!loading && items.length === 0 && (
                 <tr><td colSpan="8" className="p-10 text-center text-slate-400">
-                  No staff found. <Link to="/add-staff" className="text-[#1a3c5a] font-semibold underline">Add a new one</Link>.
+                  No staff found. <Link to="/app/add-staff" className="text-[#1a3c5a] font-semibold underline">Add a new one</Link>.
                 </td></tr>
               )}
               {items.map((s) => {

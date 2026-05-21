@@ -22,8 +22,8 @@ export function AuthProvider({ children }) {
     fetchMe();
   }, []);
 
-  const login = async (email, password) => {
-    const { data } = await api.post("/auth/login", { email, password });
+  const login = async (email, password, org_key) => {
+    const { data } = await api.post("/auth/login", { email, password, org_key });
     if (data.access_token) localStorage.setItem("vault_token", data.access_token);
     setUser(data);
     return data;
