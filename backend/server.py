@@ -966,6 +966,10 @@ async def upload_file(sid: str, doc_type: str = Form(...), file: UploadFile = Fi
     if len(data) > 15 * 1024 * 1024:
         raise HTTPException(400, "File too large (max 15MB)")
     # storage limit check
+    await refresh_org_status(user["org_id"])
+    org = await db.organizations.find_one({"id": user["org_id"]})
+    if org.get("status") in ("storage_full", "suspended", "payment_due", "user_limit_exceeded"):
+        await check_subscription(org, write_op=True)
     storage_limit = int(org.get("storage_limit_bytes", 5 * 1024**3))
     usage = await compute_org_usage(user["org_id"])
     if usage["storage_bytes"] + len(data) > storage_limit:

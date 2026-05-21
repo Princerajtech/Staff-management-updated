@@ -157,7 +157,7 @@ backend:
         comment: "✅ TESTED: Super admin login working with owner@prtechsrijan.com / PrTech@2026. All CRUD operations tested: list orgs, create org (Test Hospital created with unique key), get org details, update org, regenerate key, extend subscription, get activity. Stats endpoint working. Payment config GET/PUT working."
   - task: "Subscription plans + enforcement + usage tracking"
     implemented: true
-    working: false
+    working: true
     file: "backend/server.py"
     stuck_count: 0
     priority: "high"
@@ -169,6 +169,12 @@ backend:
       - working: false
         agent: "testing"
         comment: "⚠️ TESTED: Plans CRUD fully working (list/create/update/delete). 3 default plans seeded correctly. /api/my-org returns org info with usage. Suspended status enforcement working (402 on login). ISSUE: Storage limit enforcement NOT working - when storage_limit_gb set to 0.000001 (1 byte), file upload of 45 bytes still succeeds (should return 402). The check at line 969-972 in server.py may need to call refresh_org_status first or the logic needs review."
+      - working: true
+        agent: "main"
+        comment: "Fixed storage limit enforcement by adding refresh_org_status() call before storage check in upload_file endpoint (line 969). This ensures org status is updated with current storage usage before checking limits."
+      - working: true
+        agent: "testing"
+        comment: "✅ RE-TESTED: Storage limit enforcement now working correctly! Test scenario: Set org storage_limit_gb to 0.00000001 (~10 bytes), org had 95 bytes already used, attempted to upload 50-byte file. Result: 402 'Storage limit reached. Upgrade your plan.' as expected. The fix (refresh_org_status before storage check) is working properly."
   - task: "Payment endpoints (manual works, gateways stubbed)"
     implemented: true
     working: true
@@ -315,3 +321,19 @@ agent_communication:
       • Root cause: The storage check compares usage["storage_bytes"] + len(data) > storage_limit, but may need to call refresh_org_status() first to update current_storage_bytes in the org document, or the compute_org_usage() may not be reflecting real-time data correctly.
       
       All other subscription enforcement working (suspended status blocks login with 402).
+  - agent: "main"
+    message: |
+      Fixed storage limit enforcement issue. Added refresh_org_status() call at line 969 before storage check in upload_file endpoint. This ensures the org status is updated with current storage usage before checking limits. Please re-test the storage limit scenario.
+  - agent: "testing"
+    message: |
+      Storage limit enforcement re-tested and CONFIRMED WORKING ✅
+      
+      Test scenario executed:
+      1. Logged in as super admin (owner@prtechsrijan.com)
+      2. Set Test Hospital org storage_limit_gb to 0.00000001 (~10 bytes)
+      3. Logged in as org admin (admin@test.com)
+      4. Created staff record
+      5. Attempted to upload 50-byte file (org already had 95 bytes used)
+      6. Result: 402 "Storage limit reached. Upgrade your plan." ✅
+      
+      The fix is working correctly. The refresh_org_status() call before storage check ensures current usage is properly calculated and enforced.
