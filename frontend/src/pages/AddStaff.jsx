@@ -8,7 +8,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
-import { ImagePlus, FileText, IdCard, BookOpen, Wallet, GraduationCap, CheckCircle2, Save, ArrowLeft, Printer, FilePlus2 } from "lucide-react";
+import { ImagePlus, FileText, IdCard, BookOpen, Wallet, GraduationCap, CheckCircle2, Save, ArrowLeft, Printer, FilePlus2, ScanFace, KeyRound } from "lucide-react";
+import { loadFaceModels, detectDescriptorFromImage } from "@/lib/faceApi";
 
 const DOCS = [
   { key: "aadhaar", label: "Aadhaar Card", icon: IdCard, color: "#1a3c5a" },
@@ -22,24 +23,27 @@ const empty = {
   branch: "Head", joining_date: "", class_assigned: "", monthly_salary: 0,
   aadhaar_no: "", pan_no: "", bank_name: "", account_no: "", ifsc_code: "",
   status: "active",
-  documents: { aadhaar: null, pan: null, passbook: null, marksheet: null, photo: null },
+  documents: { aadhaar: null, pan: null, passbook: null, marksheet: null, photo: null, face_ref: null },
   original_docs: {
     marksheet: { submitted: false, serial_no: "", notes: "" },
   },
   extra_fields: {},
   extra_docs: {},
+  create_login: false,
+  login_username: "",
+  login_password: "",
 };
 
 // CRITICAL FIX: Section and Field defined OUTSIDE component to prevent re-mount on every keystroke
 function Section({ n, title, subtitle, children }) {
   return (
-    <div className="vault-card p-7 md:p-8">
-      <div className="flex items-start gap-4 mb-6">
-        <div className="w-12 h-12 rounded-xl bg-[#1a3c5a] text-white flex items-center justify-center font-display font-black">{n}</div>
+    <div className="vault-card p-5 md:p-7 lg:p-8">
+      <div className="flex items-start gap-3 md:gap-4 mb-5 md:mb-6">
+        <div className="w-10 h-10 md:w-12 md:h-12 rounded-xl bg-[#1a3c5a] text-white flex items-center justify-center font-display font-black text-sm md:text-base">{n}</div>
         <div>
           <div className="text-[10px] tracking-[0.3em] uppercase text-[#1a3c5a]/70 font-semibold">Section {n}</div>
-          <div className="font-display text-2xl font-black text-[#0f172a]">{title}</div>
-          <div className="text-sm text-slate-500">{subtitle}</div>
+          <div className="font-display text-xl md:text-2xl font-black text-[#0f172a]">{title}</div>
+          <div className="text-xs md:text-sm text-slate-500">{subtitle}</div>
         </div>
       </div>
       {children}
@@ -66,10 +70,14 @@ export default function AddStaff() {
   const [staffId, setStaffId] = useState(id || null);
   const [docUploading, setDocUploading] = useState({});
   const [config, setConfig] = useState({ fields: [], docs: [] });
+  const [branches, setBranches] = useState([]);
+  const [faceRegistering, setFaceRegistering] = useState(false);
   const photoRef = useRef(null);
+  const faceRef = useRef(null);
 
   useEffect(() => {
     api.get("/form-config").then((r) => setConfig({ fields: r.data.fields || [], docs: r.data.docs || [] })).catch(() => {});
+    api.get("/branches").then((r) => setBranches(r.data || [])).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -162,6 +170,38 @@ export default function AddStaff() {
     }
   };
 
+  const uploadFaceReference = async (file) => {
+    if (!file) return;
+    const sid = await ensureStaff();
+    if (!sid) return;
+    setFaceRegistering(true);
+    try {
+      // 1) upload as face_ref
+      const fd = new FormData();
+      fd.append("doc_type", "face_ref");
+      fd.append("file", file);
+      const { data } = await api.post(`/staff/${sid}/upload`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+      setForm((f) => ({ ...f, documents: { ...f.documents, face_ref: data.id } }));
+      toast.success("Face photo uploaded — extracting descriptor…");
+      // 2) extract descriptor & register
+      try {
+        const desc = await detectDescriptorFromImage(file);
+        if (!desc) {
+          toast.error("Could not detect a face in this photo. Please upload a clear front-facing photo.");
+          return;
+        }
+        await api.post(`/attendance/register-face`, { staff_id: sid, descriptor: desc });
+        toast.success("Face registered for attendance ✓");
+      } catch (e2) {
+        toast.error("Face detection failed: " + (e2.message || "try a clearer photo"));
+      }
+    } catch (e) {
+      toast.error(formatApiError(e.response?.data?.detail) || "Upload failed");
+    } finally {
+      setFaceRegistering(false);
+    }
+  };
+
   const renderCustom = (sectionName) => {
     const sectFields = (config.fields || []).filter((f) => f.section === sectionName);
     if (sectFields.length === 0) return null;
@@ -186,14 +226,14 @@ export default function AddStaff() {
   };
 
   return (
-    <form onSubmit={onSubmit} className="p-8 md:p-10 max-w-[1300px] space-y-8" data-testid="add-staff-page">
+    <form onSubmit={onSubmit} className="p-4 md:p-8 lg:p-10 max-w-[1300px] space-y-6 md:space-y-8" data-testid="add-staff-page">
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
           <button type="button" onClick={() => nav(-1)} className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-[#1a3c5a]">
             <ArrowLeft className="w-3 h-3" /> Back
           </button>
-          <h1 className="font-display text-4xl md:text-5xl font-black text-[#0f172a] mt-2">{staffId ? "Edit Staff" : "Add Staff"}</h1>
-          <p className="text-slate-500 mt-2">Seal a staff member into the Digital Vault.</p>
+          <h1 className="font-display text-3xl md:text-4xl lg:text-5xl font-black text-[#0f172a] mt-2">{staffId ? "Edit Staff" : "Add Staff"}</h1>
+          <p className="text-slate-500 mt-2 text-sm md:text-base">Seal a staff member into the Digital Vault.</p>
         </div>
         <div className="flex gap-2">
           {staffId && (
@@ -267,10 +307,11 @@ export default function AddStaff() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <Field label="Branch" required>
             <Select value={form.branch} onValueChange={(v) => set("branch", v)}>
-              <SelectTrigger data-testid="select-branch"><SelectValue /></SelectTrigger>
+              <SelectTrigger data-testid="select-branch"><SelectValue placeholder="Select branch" /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="Head">Head Branch</SelectItem>
-                <SelectItem value="New">New Branch</SelectItem>
+                {(branches.length === 0 ? [{ id: "head", name: "Head" }] : branches).map((b) => (
+                  <SelectItem key={b.id || b.name} value={b.name}>{b.name}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </Field>
@@ -331,7 +372,71 @@ export default function AddStaff() {
         </div>
       </Section>
 
-      <Section n="04" title="Scan Vault" subtitle="Upload official documents (PDF, JPG, PNG — max 15MB)">
+      <Section n="04" title="Attendance — Face Reference" subtitle="Upload a clear front-facing photo. The system will extract face features for daily attendance matching.">
+        <div className="flex flex-col md:flex-row gap-6 items-start">
+          <div className="md:w-56 shrink-0">
+            <div className={`w-44 h-44 rounded-2xl border-2 ${form.documents.face_ref ? "border-emerald-400 bg-emerald-50/40" : "border-dashed border-slate-300 bg-slate-50"} overflow-hidden flex items-center justify-center relative cursor-pointer`}
+                 onClick={() => faceRef.current?.click()} data-testid="face-ref-uploader">
+              {form.documents.face_ref ? (
+                <img src={fileUrl(form.documents.face_ref)} alt="face ref" className="w-full h-full object-cover" />
+              ) : (
+                <div className="text-center text-slate-400 p-3">
+                  <ScanFace className="w-10 h-10 mx-auto mb-2" />
+                  <div className="text-xs">Click to upload<br/>Face Reference</div>
+                </div>
+              )}
+              {faceRegistering && <div className="absolute inset-0 bg-white/70 flex items-center justify-center text-xs">Processing…</div>}
+            </div>
+            <input ref={faceRef} type="file" accept="image/*" className="hidden"
+                   onChange={(e) => uploadFaceReference(e.target.files?.[0])} data-testid="face-ref-input" />
+            <div className="text-[11px] uppercase tracking-[0.2em] text-slate-500 mt-3 text-center">Face Reference Photo</div>
+          </div>
+          <div className="flex-1 text-sm text-slate-600 space-y-2">
+            <p>📸 Upload a <b>clear, well-lit photo</b> of the staff facing the camera. This is used only for attendance verification.</p>
+            <ul className="list-disc list-inside text-xs space-y-1 text-slate-500">
+              <li>One face per photo, no sunglasses, no mask.</li>
+              <li>The system extracts a numeric face descriptor — the photo can be replaced anytime.</li>
+              <li>This is separate from the profile photo (which is for records / receipts).</li>
+            </ul>
+            {form.documents.face_ref && (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
+                <CheckCircle2 className="w-4 h-4" /> Face registered — staff can mark attendance.
+              </div>
+            )}
+          </div>
+        </div>
+      </Section>
+
+      <Section n="05" title="Staff Login Account" subtitle="(Optional) Create a login so this staff can mark their own attendance.">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-end">
+          <Field label="Create Login">
+            <div className="flex items-center gap-2 h-10">
+              <Switch checked={!!form.create_login} onCheckedChange={(v) => set("create_login", v)} data-testid="toggle-create-login" />
+              <span className="text-sm text-slate-600">{form.create_login ? "Yes" : "No"}</span>
+            </div>
+          </Field>
+          <Field label="User ID (username)">
+            <Input value={form.login_username || ""}
+                   onChange={(e) => set("login_username", e.target.value)}
+                   disabled={!form.create_login}
+                   placeholder="e.g. ramesh01 or ramesh@school.com"
+                   data-testid="input-login-username" />
+          </Field>
+          <Field label="Password">
+            <Input type="text" value={form.login_password || ""}
+                   onChange={(e) => set("login_password", e.target.value)}
+                   disabled={!form.create_login}
+                   placeholder="Set a password"
+                   data-testid="input-login-password" />
+          </Field>
+        </div>
+        <div className="mt-3 text-xs text-slate-500 flex items-start gap-2">
+          <KeyRound className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+          <span>The staff will use this <b>User ID</b> (or email) along with your organization key <b>{`{org_key}`}</b> on the login page. Permission default: Mark Attendance only.</span>
+        </div>
+      </Section>
+
+      <Section n="06" title="Scan Vault" subtitle="Upload official documents (PDF, JPG, PNG — max 15MB)">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
           {DOCS.map(({ key, label, icon: Icon, color }) => {
             const ready = !!form.documents[key];

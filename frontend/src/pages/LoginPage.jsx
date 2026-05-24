@@ -136,10 +136,10 @@ export default function LoginPage() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="email" className="text-xs uppercase tracking-[0.2em] text-slate-600">Email</Label>
+                <Label htmlFor="email" className="text-xs uppercase tracking-[0.2em] text-slate-600">Email or User ID</Label>
                 <div className="relative">
                   <Mail className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="pl-9 h-11" placeholder="you@company.com" data-testid="login-email" required />
+                  <Input id="email" type="text" value={email} onChange={(e) => setEmail(e.target.value)} className="pl-9 h-11" placeholder="you@company.com or staff-id" data-testid="login-email" required />
                 </div>
               </div>
               <div className="space-y-2">

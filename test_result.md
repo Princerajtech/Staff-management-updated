@@ -287,22 +287,29 @@ agent_communication:
       • Plans seeded (Starter ₹499, Standard ₹999, Premium ₹2499)
       • Subscription enforcement via 402 errors when limits exceeded
       • Attendance with face-api.js descriptor matching + haversine geofence
-      
-      Test credentials in /app/memory/test_credentials.md.
-      
-      Please test backend comprehensively focusing on:
-      1. /api/public/verify-key with key=GARDENIA → must return org info
-      2. /api/auth/login with org_key=GARDENIA, admin@gardenia.com/Admin@123
-      3. /api/super-admin/login owner@prtechsrijan.com/PrTech@2026 → token
-      4. Super admin create org → verify unique_key returned and admin user seeded
-      5. Verify multi-tenancy: org A user cannot see org B staff
-      6. Subscription enforcement: storage_full status blocks uploads
-      7. Attendance: face register + checkin (use fake descriptors arrays of 128 floats)
-      8. Existing staff/files/users CRUD still works for demo org
+  - agent: "main"
+    message: |
+      Iteration 7 — User-requested feature pack:
+      1) Staff Login Credentials: AddStaff has new Section 05 with `create_login` switch + `login_username` + `login_password` fields. Backend creates a staff-role user with `username` + `email` + `staff_id` link. Login accepts username OR email.
+      2) Staff Face Reference: AddStaff Section 04 has dedicated face-ref upload. Frontend extracts descriptor via face-api.js and POSTs to /attendance/register-face automatically.
+      3) Attendance strict messages: "Face Not Match" / "Location Not Valid" returned from backend.
+      4) Branches CRUD: GET/POST/PATCH/DELETE /api/branches. New `Branches` page. AddStaff branch field is now dynamic dropdown.
+      5) Attendance Report: NEW page `/app/attendance-report` with month/range + branch filter + Excel download (.xlsx via openpyxl). Click staff → modal with full month detail.
+      6) UPI Payment: Super Admin can enable UPI (upload QR via /api/super-admin/upload-upi-qr), set upi_id + payee name + instructions. Org admin sees QR + manual form (date, txn, amount, contact) → POST /api/payment/upi-request creates pending record. Super Admin reviews at `/super-admin/payment-requests` → approve extends subscription, reject marks rejected.
+      7) Mobile responsive: AppShell now has hamburger menu + slide-in drawer for <md screens; padding p-4 md:p-8 across pages.
+
+      New backend endpoints:
+        Branches: GET/POST /api/branches, PATCH/DELETE /api/branches/{id}
+        Attendance: GET /api/attendance/report, /api/attendance/staff-month, /api/attendance/report.xlsx
+        UPI: POST /api/super-admin/upload-upi-qr, GET /api/payment-config-public, POST /api/payment/upi-request, GET /api/super-admin/payment-requests, POST /api/super-admin/payment-requests/{id}/approve|reject
+
+      Test credentials unchanged.
+      Demo admin: admin@gardenia.com / Admin@123 (org_key=GARDENIA)
+      Super admin: owner@prtechsrijan.com / PrTech@2026
   - agent: "testing"
     message: |
       Backend testing complete. Comprehensive test suite created at /app/backend_test.py with 50 test cases.
-      
+
       RESULTS: 49/50 tests PASSED ✅
       
       ✅ WORKING:

@@ -39,6 +39,18 @@ export async function detectDescriptor(videoOrImg) {
   return Array.from(result.descriptor);
 }
 
+export async function detectDescriptorFromImage(file) {
+  await loadFaceModels();
+  const img = await new Promise((resolve, reject) => {
+    const i = new Image();
+    i.crossOrigin = "anonymous";
+    i.onload = () => resolve(i);
+    i.onerror = (e) => reject(new Error("Could not load image"));
+    i.src = URL.createObjectURL(file);
+  });
+  return detectDescriptor(img);
+}
+
 export async function getGeolocation() {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) return reject(new Error("Geolocation not supported"));

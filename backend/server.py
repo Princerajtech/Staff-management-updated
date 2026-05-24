@@ -302,7 +302,7 @@ async def next_staff_code(org_id: str) -> str:
 
 # ============ MODELS ============
 class LoginIn(BaseModel):
-    email: EmailStr
+    email: str
     password: str
     org_key: Optional[str] = None  # unique_key
 
@@ -353,6 +353,7 @@ class StaffDocuments(BaseModel):
     passbook: Optional[str] = None
     marksheet: Optional[str] = None
     photo: Optional[str] = None
+    face_ref: Optional[str] = None  # face reference photo file id
 
 class StaffIn(BaseModel):
     model_config = {"extra": "allow"}
@@ -378,6 +379,10 @@ class StaffIn(BaseModel):
     original_docs: StaffOriginalDocs = StaffOriginalDocs()
     extra_fields: Dict[str, Any] = {}
     extra_docs: Dict[str, Any] = {}
+    # Optional login credentials for the staff
+    login_username: Optional[str] = None
+    login_password: Optional[str] = None
+    create_login: Optional[bool] = False
 
 class CustomField(BaseModel):
     id: str
@@ -460,6 +465,11 @@ class PaymentGatewayConfig(BaseModel):
     payu_merchant_salt: Optional[str] = ""
     payu_mode: Optional[str] = "test"  # test | live
     manual_enabled: bool = True
+    upi_enabled: bool = False
+    upi_id: Optional[str] = ""           # e.g. owner@oksbi
+    upi_payee_name: Optional[str] = ""   # display name
+    upi_qr_file_id: Optional[str] = None # file id of uploaded QR image
+    upi_instructions: Optional[str] = "Scan the QR code and pay. Then fill the form below with your transaction details."
 
 class ExtendSubscriptionIn(BaseModel):
     months: int = 1
@@ -486,6 +496,30 @@ class AttendanceCheckIn(BaseModel):
 class FaceRegisterIn(BaseModel):
     staff_id: str
     descriptor: List[float]
+
+class BranchIn(BaseModel):
+    name: str
+    address: Optional[str] = ""
+    phone: Optional[str] = ""
+    head: Optional[str] = ""
+    is_active: bool = True
+
+class UPIPaymentRequestIn(BaseModel):
+    months: int = 1
+    user_limit: Optional[int] = None
+    storage_limit_gb: Optional[float] = None
+    plan_id: Optional[str] = None
+    amount: float
+    transaction_id: str
+    paid_on: str       # YYYY-MM-DD
+    contact_number: str
+    notes: Optional[str] = ""
+
+class PaymentApproveIn(BaseModel):
+    extend_months: Optional[int] = None
+    user_limit: Optional[int] = None
+    storage_limit_gb: Optional[float] = None
+    notes: Optional[str] = ""
 
 # ============ DISTANCE HELPERS ============
 def euclidean(a: List[float], b: List[float]) -> float:
@@ -558,7 +592,8 @@ async def public_file(file_id: str):
     rec = await db.files.find_one({"id": file_id, "is_deleted": False}, {"_id": 0})
     if not rec:
         raise HTTPException(404, "File not found")
-    if not (rec.get("doc_type") or "").startswith("branding:"):
+    dt = (rec.get("doc_type") or "")
+    if not (dt.startswith("branding:")):
         raise HTTPException(403, "Not public")
     data, ct = get_object(rec["storage_path"])
     return Response(content=data, media_type=rec.get("content_type") or ct)
@@ -566,13 +601,13 @@ async def public_file(file_id: str):
 # ============ ORG AUTH ============
 @api.post("/auth/login")
 async def login(data: LoginIn, response: Response):
-    email = data.email.lower()
-    q: Dict[str, Any] = {"email": email}
+    ident = (data.email or "").strip().lower()
+    q: Dict[str, Any] = {"$or": [{"email": ident}, {"username": ident}]}
     if data.org_key:
         org = await db.organizations.find_one({"unique_key": data.org_key.upper()})
         if not org:
             raise HTTPException(401, "Invalid organization key")
-        q["org_id"] = org["id"]
+        q = {"$and": [{"org_id": org["id"]}, {"$or": [{"email": ident}, {"username": ident}]}]}
     user = await db.users.find_one(q)
     if not user or not verify_password(data.password, user.get("password_hash", "")):
         raise HTTPException(401, "Invalid credentials")
@@ -581,11 +616,12 @@ async def login(data: LoginIn, response: Response):
         raise HTTPException(401, "Organization not found")
     if org.get("status") == "suspended":
         raise HTTPException(402, "Organization suspended. Contact support.")
-    token = create_access_token(user["id"], email, user["org_id"])
+    token = create_access_token(user["id"], user.get("email"), user["org_id"])
     response.set_cookie("access_token", token, httponly=True, secure=False, samesite="lax",
                         max_age=43200, path="/")
     await log_activity(user, "login", "auth")
-    return {"id": user["id"], "email": user["email"], "name": user["name"],
+    return {"id": user["id"], "email": user.get("email"), "username": user.get("username"),
+            "name": user["name"],
             "role": user["role"], "permissions": user.get("permissions", {}),
             "org_id": user["org_id"], "org_name": org.get("name"), "org_key": org.get("unique_key"),
             "org_status": org.get("status", "active"),
@@ -879,7 +915,12 @@ async def create_staff(payload: StaffIn, user: dict = Depends(require_perm("can_
     now = _now_iso()
     sid = str(uuid.uuid4())
     code = await next_staff_code(oid)
-    doc = payload.model_dump()
+    data = payload.model_dump()
+    # extract login fields before storing on staff
+    create_login = bool(data.pop("create_login", False))
+    login_username = (data.pop("login_username", None) or "").strip().lower()
+    login_password = data.pop("login_password", None)
+    doc = data
     doc.update({"id": sid, "org_id": oid, "staff_code": code, "is_deleted": False,
                 "created_at": now, "updated_at": now,
                 "created_by": user["id"], "inactive_date": None})
@@ -888,6 +929,26 @@ async def create_staff(payload: StaffIn, user: dict = Depends(require_perm("can_
     await db.staff.insert_one(doc)
     doc.pop("_id", None)
     await log_activity(user, "create_staff", "staff", sid, f"{code} - {payload.full_name}")
+    # Optional: create a login user linked to this staff
+    if create_login and login_username and login_password:
+        cur_users = await db.users.count_documents({"org_id": oid})
+        if cur_users < int(org.get("user_limit", 10)):
+            exists = await db.users.find_one({"org_id": oid,
+                "$or": [{"email": login_username}, {"username": login_username}]})
+            if not exists:
+                await db.users.insert_one({
+                    "id": str(uuid.uuid4()), "org_id": oid,
+                    "email": login_username, "username": login_username,
+                    "name": payload.full_name, "role": "staff",
+                    "password_hash": hash_password(login_password),
+                    "permissions": UserPermissions(can_mark_attendance=True,
+                        can_view_records=False, can_add_staff=False,
+                        can_edit_staff=False).model_dump(),
+                    "staff_id": sid, "created_at": now,
+                })
+                doc["login_created"] = True
+                doc["login_username"] = login_username
+                await log_activity(user, "create_staff_login", "user", sid, login_username)
     return doc
 
 @api.get("/staff")
@@ -912,7 +973,11 @@ async def update_staff(sid: str, payload: StaffIn, user: dict = Depends(require_
     now = _now_iso()
     existing = await db.staff.find_one({"id": sid, "org_id": user["org_id"]})
     if not existing: raise HTTPException(404, "Staff not found")
-    update = payload.model_dump()
+    data = payload.model_dump()
+    create_login = bool(data.pop("create_login", False))
+    login_username = (data.pop("login_username", None) or "").strip().lower()
+    login_password = data.pop("login_password", None)
+    update = data
     update["updated_at"] = now
     if update.get("status") == "inactive" and existing.get("status") != "inactive":
         update["inactive_date"] = now
@@ -921,6 +986,33 @@ async def update_staff(sid: str, payload: StaffIn, user: dict = Depends(require_
     await db.staff.update_one({"id": sid, "org_id": user["org_id"]}, {"$set": update})
     s = await db.staff.find_one({"id": sid}, {"_id": 0})
     await log_activity(user, "update_staff", "staff", sid, payload.full_name)
+    # Login account create/update
+    if create_login and login_username:
+        exists = await db.users.find_one({"org_id": user["org_id"], "staff_id": sid})
+        if exists:
+            upd = {"username": login_username, "email": login_username,
+                   "name": payload.full_name}
+            if login_password:
+                upd["password_hash"] = hash_password(login_password)
+            await db.users.update_one({"id": exists["id"]}, {"$set": upd})
+            s["login_username"] = login_username
+        elif login_password:
+            cur_users = await db.users.count_documents({"org_id": user["org_id"]})
+            if cur_users < int(org.get("user_limit", 10)):
+                clash = await db.users.find_one({"org_id": user["org_id"],
+                    "$or": [{"email": login_username}, {"username": login_username}]})
+                if not clash:
+                    await db.users.insert_one({
+                        "id": str(uuid.uuid4()), "org_id": user["org_id"],
+                        "email": login_username, "username": login_username,
+                        "name": payload.full_name, "role": "staff",
+                        "password_hash": hash_password(login_password),
+                        "permissions": UserPermissions(can_mark_attendance=True,
+                            can_view_records=False, can_add_staff=False,
+                            can_edit_staff=False).model_dump(),
+                        "staff_id": sid, "created_at": now,
+                    })
+                    s["login_username"] = login_username
     return s
 
 @api.delete("/staff/{sid}")
@@ -951,7 +1043,7 @@ async def permanent_delete(sid: str, user: dict = Depends(admin_only)):
 async def upload_file(sid: str, doc_type: str = Form(...), file: UploadFile = File(...),
                       user: dict = Depends(require_perm("can_edit_staff"))):
     org = await get_org_for_user(user); await check_subscription(org, write_op=True)
-    if doc_type not in {"aadhaar", "pan", "passbook", "marksheet", "photo"}:
+    if doc_type not in {"aadhaar", "pan", "passbook", "marksheet", "photo", "face_ref"}:
         raise HTTPException(400, "Invalid doc_type")
     staff = await db.staff.find_one({"id": sid, "org_id": user["org_id"]})
     if not staff: raise HTTPException(404, "Staff not found")
@@ -1362,14 +1454,14 @@ async def attendance_checkin(payload: AttendanceCheckIn, user: dict = Depends(ge
         dist = haversine_m(float(settings["location_lat"]), float(settings["location_lng"]),
                            float(payload.lat), float(payload.lng))
         if dist > float(settings.get("radius_meters", 100)):
-            raise HTTPException(403, f"Outside allowed location (distance {int(dist)}m > {int(settings.get('radius_meters', 100))}m)")
+            raise HTTPException(403, f"Location Not Valid (distance {int(dist)}m, allowed {int(settings.get('radius_meters', 100))}m)")
     # face check
     face = await db.face_descriptors.find_one({"staff_id": staff_id, "org_id": user["org_id"]})
     if not face:
-        raise HTTPException(400, "Your face is not registered. Ask admin to register it first.")
+        raise HTTPException(400, "Face Not Match — your face is not registered. Ask admin to register it.")
     dist = euclidean(face["descriptor"], payload.face_descriptor)
     if dist > FACE_MATCH_THRESHOLD:
-        raise HTTPException(403, f"Face does not match (distance {dist:.3f} > {FACE_MATCH_THRESHOLD}). Try again.")
+        raise HTTPException(403, f"Face Not Match (similarity Δ {dist:.3f}). Try again with good lighting.")
     # already marked today?
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     existing = await db.attendance.find_one({"org_id": user["org_id"], "staff_id": staff_id, "date": today})
@@ -1508,6 +1600,329 @@ async def payment_mark_success(pid: str, user: dict = Depends(admin_only)):
 async def list_my_payments(user: dict = Depends(admin_only)):
     return await db.payments.find({"org_id": user["org_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
 
+# ============ BRANCHES ============
+@api.get("/branches")
+async def list_branches(user: dict = Depends(get_current_user)):
+    items = await db.branches.find({"org_id": user["org_id"]}, {"_id": 0}).sort("name", 1).to_list(500)
+    if not items:
+        # backfill from existing staff branch field
+        names = await db.staff.distinct("branch", {"org_id": user["org_id"], "is_deleted": False})
+        for n in [x for x in names if x]:
+            await db.branches.update_one(
+                {"org_id": user["org_id"], "name": n},
+                {"$setOnInsert": {"id": str(uuid.uuid4()), "org_id": user["org_id"],
+                                  "name": n, "address": "", "phone": "", "head": "",
+                                  "is_active": True, "created_at": _now_iso()}},
+                upsert=True)
+        items = await db.branches.find({"org_id": user["org_id"]}, {"_id": 0}).sort("name", 1).to_list(500)
+        if not items:
+            # seed with Head
+            await db.branches.insert_one({"id": str(uuid.uuid4()), "org_id": user["org_id"],
+                "name": "Head", "address": "", "phone": "", "head": "",
+                "is_active": True, "created_at": _now_iso()})
+            items = await db.branches.find({"org_id": user["org_id"]}, {"_id": 0}).sort("name", 1).to_list(500)
+    return items
+
+@api.post("/branches")
+async def create_branch(payload: BranchIn, admin: dict = Depends(admin_only)):
+    name = (payload.name or "").strip()
+    if not name: raise HTTPException(400, "Branch name required")
+    exists = await db.branches.find_one({"org_id": admin["org_id"], "name": {"$regex": f"^{name}$", "$options": "i"}})
+    if exists: raise HTTPException(400, "Branch already exists")
+    doc = payload.model_dump()
+    doc.update({"id": str(uuid.uuid4()), "org_id": admin["org_id"], "name": name,
+                "created_at": _now_iso()})
+    await db.branches.insert_one(doc)
+    doc.pop("_id", None)
+    await log_activity(admin, "create_branch", "branch", doc["id"], name)
+    return doc
+
+@api.patch("/branches/{bid}")
+async def update_branch(bid: str, payload: BranchIn, admin: dict = Depends(admin_only)):
+    upd = {k: v for k, v in payload.model_dump().items() if v is not None}
+    upd["updated_at"] = _now_iso()
+    old = await db.branches.find_one({"id": bid, "org_id": admin["org_id"]})
+    if not old: raise HTTPException(404, "Branch not found")
+    res = await db.branches.update_one({"id": bid, "org_id": admin["org_id"]}, {"$set": upd})
+    # if name changed, update staff records too
+    if "name" in upd and upd["name"] != old.get("name"):
+        await db.staff.update_many(
+            {"org_id": admin["org_id"], "branch": old.get("name")},
+            {"$set": {"branch": upd["name"]}})
+    return await db.branches.find_one({"id": bid}, {"_id": 0})
+
+@api.delete("/branches/{bid}")
+async def delete_branch(bid: str, admin: dict = Depends(admin_only)):
+    br = await db.branches.find_one({"id": bid, "org_id": admin["org_id"]})
+    if not br: raise HTTPException(404, "Branch not found")
+    used = await db.staff.count_documents({"org_id": admin["org_id"], "is_deleted": False, "branch": br["name"]})
+    if used > 0:
+        raise HTTPException(400, f"Cannot delete — {used} staff member(s) are assigned to this branch")
+    await db.branches.delete_one({"id": bid})
+    await log_activity(admin, "delete_branch", "branch", bid, br.get("name"))
+    return {"ok": True}
+
+# ============ ATTENDANCE REPORT ============
+def _month_dates(start: str, end: str) -> List[str]:
+    s = datetime.strptime(start, "%Y-%m-%d").date()
+    e = datetime.strptime(end, "%Y-%m-%d").date()
+    out = []
+    cur = s
+    while cur <= e:
+        out.append(cur.strftime("%Y-%m-%d"))
+        cur += timedelta(days=1)
+    return out
+
+@api.get("/attendance/report")
+async def attendance_report(start: str, end: str, branch: Optional[str] = None,
+                            user: dict = Depends(get_current_user)):
+    """Summary per staff between [start, end]. Admin only or can_manage_attendance."""
+    if user.get("role") != "admin" and not user.get("permissions", {}).get("can_manage_attendance"):
+        raise HTTPException(403, "Permission denied")
+    oid = user["org_id"]
+    q_staff: Dict[str, Any] = {"org_id": oid, "is_deleted": False}
+    if branch: q_staff["branch"] = branch
+    staff_list = await db.staff.find(q_staff, {"_id": 0}).to_list(5000)
+    staff_ids = [s["id"] for s in staff_list]
+    q_att: Dict[str, Any] = {"org_id": oid, "staff_id": {"$in": staff_ids},
+                              "date": {"$gte": start, "$lte": end}}
+    records = await db.attendance.find(q_att, {"_id": 0}).to_list(50000)
+    # tally
+    by_staff: Dict[str, Dict[str, Any]] = {}
+    for s in staff_list:
+        by_staff[s["id"]] = {
+            "staff_id": s["id"], "staff_code": s.get("staff_code"),
+            "staff_name": s.get("full_name"), "branch": s.get("branch"),
+            "present": 0, "late": 0, "short_leave": 0, "half_day": 0, "absent": 0,
+        }
+    for r in records:
+        sid = r.get("staff_id")
+        st = r.get("status") or "absent"
+        if sid in by_staff and st in by_staff[sid]:
+            by_staff[sid][st] += 1
+    all_dates = _month_dates(start, end)
+    total_days = len(all_dates)
+    rows = []
+    for s in staff_list:
+        b = by_staff[s["id"]]
+        marked = b["present"] + b["late"] + b["short_leave"] + b["half_day"] + b["absent"]
+        b["leaves"] = max(0, total_days - marked)
+        rows.append(b)
+    return {"rows": rows, "total_days": total_days, "start": start, "end": end}
+
+@api.get("/attendance/staff-month")
+async def attendance_staff_month(staff_id: str, start: str, end: str,
+                                  user: dict = Depends(get_current_user)):
+    # Admin OR own record
+    is_admin = user.get("role") == "admin" or user.get("permissions", {}).get("can_manage_attendance")
+    if not is_admin:
+        own = user.get("staff_id") or ""
+        if own != staff_id:
+            raise HTTPException(403, "Permission denied")
+    q = {"org_id": user["org_id"], "staff_id": staff_id,
+         "date": {"$gte": start, "$lte": end}}
+    records = await db.attendance.find(q, {"_id": 0}).sort("date", 1).to_list(2000)
+    return {"records": records, "dates": _month_dates(start, end)}
+
+@api.get("/attendance/report.xlsx")
+async def attendance_report_xlsx(start: str, end: str, branch: Optional[str] = None,
+                                  request: Request = None,
+                                  authorization: Optional[str] = Header(None),
+                                  auth: Optional[str] = Query(None)):
+    # auth (allow query token for direct download)
+    token = None
+    if request is not None:
+        token = request.cookies.get("access_token")
+    if not token and authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+    if not token and auth: token = auth
+    if not token: raise HTTPException(401, "Not authenticated")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except Exception:
+        raise HTTPException(401, "Invalid token")
+    if payload.get("type") != "access":
+        raise HTTPException(401, "Invalid token type")
+    user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user: raise HTTPException(401, "User not found")
+    if user.get("role") != "admin" and not user.get("permissions", {}).get("can_manage_attendance"):
+        raise HTTPException(403, "Permission denied")
+    oid = user["org_id"]
+    q_staff: Dict[str, Any] = {"org_id": oid, "is_deleted": False}
+    if branch: q_staff["branch"] = branch
+    staff_list = await db.staff.find(q_staff, {"_id": 0}).sort("full_name", 1).to_list(5000)
+    staff_ids = [s["id"] for s in staff_list]
+    q_att: Dict[str, Any] = {"org_id": oid, "staff_id": {"$in": staff_ids},
+                              "date": {"$gte": start, "$lte": end}}
+    records = await db.attendance.find(q_att, {"_id": 0}).to_list(50000)
+    all_dates = _month_dates(start, end)
+    # build status map
+    smap: Dict[str, Dict[str, str]] = {}
+    for r in records:
+        smap.setdefault(r["staff_id"], {})[r["date"]] = (r.get("status") or "absent")[:1].upper()
+    # write xlsx
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = Workbook()
+    # Sheet 1: Summary
+    ws = wb.active
+    ws.title = "Summary"
+    headers = ["Staff Code", "Staff Name", "Branch", "Present", "Late", "Short Leave",
+               "Half Day", "Absent", "Leaves/Unmarked", "Total Days"]
+    ws.append(headers)
+    for c in range(1, len(headers)+1):
+        ws.cell(row=1, column=c).font = Font(bold=True, color="FFFFFF")
+        ws.cell(row=1, column=c).fill = PatternFill("solid", fgColor="1A3C5A")
+    total_days = len(all_dates)
+    for s in staff_list:
+        b = {"present":0,"late":0,"short_leave":0,"half_day":0,"absent":0}
+        for r in records:
+            if r["staff_id"] == s["id"] and r.get("status") in b:
+                b[r["status"]] += 1
+        marked = sum(b.values())
+        leaves = max(0, total_days - marked)
+        ws.append([s.get("staff_code",""), s.get("full_name",""), s.get("branch",""),
+                   b["present"], b["late"], b["short_leave"], b["half_day"], b["absent"],
+                   leaves, total_days])
+    for col in ws.columns:
+        max_len = max((len(str(c.value)) for c in col if c.value is not None), default=10)
+        ws.column_dimensions[col[0].column_letter].width = min(max(12, max_len + 2), 30)
+    # Sheet 2: Detail (date x staff matrix)
+    ws2 = wb.create_sheet("Detail")
+    ws2.append(["Staff Code", "Staff Name", "Branch"] + all_dates)
+    for c in range(1, 4 + len(all_dates)):
+        ws2.cell(row=1, column=c).font = Font(bold=True, color="FFFFFF")
+        ws2.cell(row=1, column=c).fill = PatternFill("solid", fgColor="1A3C5A")
+        ws2.cell(row=1, column=c).alignment = Alignment(horizontal="center")
+    for s in staff_list:
+        row = [s.get("staff_code",""), s.get("full_name",""), s.get("branch","")]
+        st_map = smap.get(s["id"], {})
+        for d in all_dates:
+            row.append(st_map.get(d, "-"))
+        ws2.append(row)
+    ws2.column_dimensions["A"].width = 14
+    ws2.column_dimensions["B"].width = 24
+    ws2.column_dimensions["C"].width = 14
+    buf = io.BytesIO()
+    wb.save(buf); buf.seek(0)
+    fname = f"attendance_{start}_to_{end}.xlsx"
+    return StreamingResponse(buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+# ============ UPI PAYMENT REQUEST FLOW ============
+@api.post("/super-admin/upload-upi-qr")
+async def sa_upload_upi_qr(file: UploadFile = File(...), sa: dict = Depends(get_current_super_admin)):
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "png"
+    if ext not in {"jpg","jpeg","png","webp"}:
+        raise HTTPException(400, "Only image files allowed")
+    file_id = str(uuid.uuid4())
+    path = f"{APP_NAME}/_super/upi_qr_{file_id}.{ext}"
+    data = await file.read()
+    if len(data) > 4 * 1024 * 1024:
+        raise HTTPException(400, "Max 4MB")
+    result = put_object(path, data, file.content_type or "image/png")
+    rec = {"id": file_id, "org_id": None, "staff_id": None, "doc_type": "branding:upi_qr",
+           "storage_path": result["path"], "original_filename": file.filename,
+           "content_type": file.content_type, "size": result.get("size", len(data)),
+           "is_deleted": False, "created_at": _now_iso()}
+    await db.files.insert_one(rec)
+    await db.payment_config.update_one({"id": "default"},
+        {"$set": {"upi_qr_file_id": file_id, "updated_at": _now_iso()}}, upsert=True)
+    return {"file_id": file_id}
+
+@api.get("/payment-config-public")
+async def payment_config_public(user: dict = Depends(get_current_user)):
+    """Org users can fetch UPI details for showing QR + form."""
+    cfg = await db.payment_config.find_one({"id": "default"}, {"_id": 0}) or {}
+    return {
+        "razorpay_enabled": bool(cfg.get("razorpay_enabled") and cfg.get("razorpay_key_id")),
+        "razorpay_key_id": cfg.get("razorpay_key_id") if cfg.get("razorpay_enabled") else None,
+        "payu_enabled": bool(cfg.get("payu_enabled") and cfg.get("payu_merchant_key")),
+        "manual_enabled": cfg.get("manual_enabled", True),
+        "upi_enabled": bool(cfg.get("upi_enabled") and cfg.get("upi_id")),
+        "upi_id": cfg.get("upi_id") if cfg.get("upi_enabled") else None,
+        "upi_payee_name": cfg.get("upi_payee_name") if cfg.get("upi_enabled") else None,
+        "upi_qr_file_id": cfg.get("upi_qr_file_id") if cfg.get("upi_enabled") else None,
+        "upi_instructions": cfg.get("upi_instructions") if cfg.get("upi_enabled") else None,
+    }
+
+@api.post("/payment/upi-request")
+async def upi_request(payload: UPIPaymentRequestIn, user: dict = Depends(get_current_user)):
+    org = await get_org_for_user(user)
+    pay_id = str(uuid.uuid4())
+    rec = {
+        "id": pay_id, "org_id": user["org_id"],
+        "method": "upi", "amount": float(payload.amount or 0), "currency": "INR",
+        "months": payload.months, "plan_id": payload.plan_id,
+        "user_limit": payload.user_limit, "storage_limit_gb": payload.storage_limit_gb,
+        "transaction_id": payload.transaction_id, "paid_on": payload.paid_on,
+        "contact_number": payload.contact_number, "notes": payload.notes,
+        "org_name": org.get("name"), "org_key": org.get("unique_key"),
+        "status": "pending_verification", "created_at": _now_iso(),
+        "by_user_id": user["id"],
+    }
+    await db.payments.insert_one(rec)
+    rec.pop("_id", None)
+    await log_activity(user, "upi_payment_request", "payment", pay_id, f"₹{payload.amount} TXN:{payload.transaction_id}")
+    return rec
+
+@api.get("/super-admin/payment-requests")
+async def sa_list_payment_requests(status: Optional[str] = None,
+                                    sa: dict = Depends(get_current_super_admin)):
+    q: Dict[str, Any] = {"method": "upi"}
+    if status: q["status"] = status
+    items = await db.payments.find(q, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # enrich with org name
+    for it in items:
+        if not it.get("org_name"):
+            o = await db.organizations.find_one({"id": it.get("org_id")}, {"_id": 0, "name": 1, "unique_key": 1})
+            it["org_name"] = (o or {}).get("name")
+            it["org_key"] = (o or {}).get("unique_key")
+    return items
+
+@api.post("/super-admin/payment-requests/{pid}/approve")
+async def sa_approve_payment(pid: str, payload: PaymentApproveIn,
+                              sa: dict = Depends(get_current_super_admin)):
+    rec = await db.payments.find_one({"id": pid})
+    if not rec: raise HTTPException(404, "Payment not found")
+    if rec.get("status") == "success": return rec
+    months = payload.extend_months or rec.get("months") or 1
+    oid = rec["org_id"]
+    org = await db.organizations.find_one({"id": oid})
+    if not org: raise HTTPException(404, "Org not found")
+    base = datetime.now(timezone.utc)
+    end = org.get("subscription_end")
+    if end:
+        try:
+            cur = datetime.fromisoformat(end.replace("Z", "+00:00"))
+            if cur > base: base = cur
+        except Exception: pass
+    new_end = (base + timedelta(days=30 * max(1, months))).isoformat()
+    upd: Dict[str, Any] = {"subscription_end": new_end, "status": "active",
+                            "updated_at": _now_iso()}
+    if payload.user_limit is not None: upd["user_limit"] = payload.user_limit
+    if payload.storage_limit_gb is not None:
+        upd["storage_limit_gb"] = payload.storage_limit_gb
+        upd["storage_limit_bytes"] = int(payload.storage_limit_gb * 1024**3)
+    await db.organizations.update_one({"id": oid}, {"$set": upd})
+    await db.payments.update_one({"id": pid}, {"$set": {
+        "status": "success", "approved_at": _now_iso(),
+        "approved_by": sa["id"], "approval_notes": payload.notes,
+    }})
+    return await db.payments.find_one({"id": pid}, {"_id": 0})
+
+@api.post("/super-admin/payment-requests/{pid}/reject")
+async def sa_reject_payment(pid: str, payload: PaymentApproveIn,
+                             sa: dict = Depends(get_current_super_admin)):
+    rec = await db.payments.find_one({"id": pid})
+    if not rec: raise HTTPException(404, "Payment not found")
+    await db.payments.update_one({"id": pid}, {"$set": {
+        "status": "rejected", "rejected_at": _now_iso(),
+        "approved_by": sa["id"], "approval_notes": payload.notes,
+    }})
+    return await db.payments.find_one({"id": pid}, {"_id": 0})
+
 # ============ STARTUP MIGRATION ============
 async def _ensure_indexes():
     await db.organizations.create_index("id", unique=True)
@@ -1528,6 +1943,12 @@ async def _ensure_indexes():
     await db.attendance_settings.create_index("org_id", unique=True)
     await db.face_descriptors.create_index([("org_id", 1), ("staff_id", 1)], unique=True)
     await db.super_admins.create_index("email", unique=True)
+    await db.branches.create_index([("org_id", 1), ("name", 1)])
+    # username sparse index for staff logins
+    try:
+        await db.users.create_index([("username", 1), ("org_id", 1)], sparse=True)
+    except Exception:
+        pass
 
 async def _seed_super_admin():
     existing = await db.super_admins.find_one({"email": SUPER_ADMIN_EMAIL})

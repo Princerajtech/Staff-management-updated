@@ -23,6 +23,8 @@ import PendingDocs from "@/pages/PendingDocs";
 import Attendance from "@/pages/Attendance";
 import AttendanceAdmin from "@/pages/AttendanceAdmin";
 import Subscription from "@/pages/Subscription";
+import Branches from "@/pages/Branches";
+import AttendanceReport from "@/pages/AttendanceReport";
 
 import PublicLayout from "@/pages/public/PublicLayout";
 import Home from "@/pages/public/Home";
@@ -37,6 +39,7 @@ import SAOrgDetail from "@/pages/super-admin/SAOrgDetail";
 import SAPlans from "@/pages/super-admin/SAPlans";
 import SAPaymentConfig from "@/pages/super-admin/SAPaymentConfig";
 import SAActivity from "@/pages/super-admin/SAActivity";
+import SAPaymentRequests from "@/pages/super-admin/SAPaymentRequests";
 
 function Protected({ children }) {
   const { user, ready } = useAuth();
@@ -88,6 +91,7 @@ function App() {
                 <Route path="organizations/:id" element={<SAOrgDetail />} />
                 <Route path="plans" element={<SAPlans />} />
                 <Route path="payment-config" element={<SAPaymentConfig />} />
+                <Route path="payment-requests" element={<SAPaymentRequests />} />
                 <Route path="activity" element={<SAActivity />} />
               </Route>
 
@@ -109,6 +113,8 @@ function App() {
                 <Route path="settings" element={<AdminSettings />} />
                 <Route path="attendance" element={<Attendance />} />
                 <Route path="attendance-admin" element={<AttendanceAdmin />} />
+                <Route path="attendance-report" element={<AttendanceReport />} />
+                <Route path="branches" element={<Branches />} />
                 <Route path="subscription" element={<Subscription />} />
               </Route>
               <Route path="/receipt/:id" element={<Protected><StaffReceipt /></Protected>} />
