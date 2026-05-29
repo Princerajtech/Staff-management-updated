@@ -64,6 +64,7 @@ function DocPreviewModal({ open, onClose, staff }) {
 
 export default function StaffRecords({ filter = "all" }) {
   const [items, setItems] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [search, setSearch] = useState("");
   const [branch, setBranch] = useState("all");
   const [loading, setLoading] = useState(false);
@@ -84,6 +85,9 @@ export default function StaffRecords({ filter = "all" }) {
     } finally { setLoading(false); }
   };
 
+  useEffect(() => {
+    api.get("/branches").then(r => setBranches(r.data || [])).catch(()=>{});
+  }, []);
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, branch]);
 
   const onDelete = async (id) => {
@@ -124,8 +128,7 @@ export default function StaffRecords({ filter = "all" }) {
           <SelectTrigger className="w-full md:w-48 h-10" data-testid="filter-branch"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Branches</SelectItem>
-            <SelectItem value="Head">Head Branch</SelectItem>
-            <SelectItem value="New">New Branch</SelectItem>
+            {branches.map(b => <SelectItem key={b.id || b.name} value={b.name}>{b.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <Button onClick={load} className="bg-[#1a3c5a] hover:bg-[#112a40] h-10" data-testid="apply-filters">Apply</Button>
@@ -201,7 +204,7 @@ export default function StaffRecords({ filter = "all" }) {
                                 data-testid={`preview-${s.id}`}>
                           <Eye className="w-4 h-4 mr-1" /> View Docs
                         </Button>
-                        <Link to={`/add-staff/${s.id}`}>
+                        <Link to={`/app/add-staff/${s.id}`}>
                           <Button size="sm" variant="outline" data-testid={`edit-${s.id}`}>
                             <Edit3 className="w-4 h-4 mr-1" /> Edit
                           </Button>

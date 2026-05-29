@@ -6,7 +6,7 @@ import api from "@/lib/api";
 import { ShieldCheck, LayoutDashboard, UserPlus, Users, UserCheck, UserX, Archive, Trash2, KeySquare, LogOut, BadgeCheck, FileSymlink, History, SlidersHorizontal, Settings as SettingsIcon, AlertTriangle, Calendar, CreditCard, MapPin, Menu, X, Building2, FileSpreadsheet } from "lucide-react";
 
 const allItems = [
-  { to: "/app", end: true, label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", perm: null },
+  { to: "/app", end: true, label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", perm: "can_view_dashboard_stats" },
   { to: "/app/attendance", label: "Mark Attendance", icon: Calendar, testid: "nav-attendance", perm: "can_mark_attendance" },
   { to: "/app/add-staff", label: "Add Staff", icon: UserPlus, testid: "nav-add-staff", perm: "can_add_staff" },
   { to: "/app/records", label: "Staff Records", icon: Users, testid: "nav-records", perm: "can_view_records" },
@@ -16,14 +16,14 @@ const allItems = [
   { to: "/app/issued-docs", label: "Issued Docs", icon: FileSymlink, testid: "nav-issued", perm: "can_issue_docs" },
   { to: "/app/backup", label: "Data Backup", icon: Archive, testid: "nav-backup", perm: "can_backup" },
   { to: "/app/recycle-bin", label: "Recycle Bin", icon: Trash2, testid: "nav-recycle", perm: "can_restore" },
-  { to: "/app/branches", label: "Branches", icon: Building2, testid: "nav-branches", perm: null, adminOnly: true },
-  { to: "/app/attendance-admin", label: "Attendance Admin", icon: MapPin, testid: "nav-attendance-admin", perm: "can_manage_attendance", adminOnly: true },
-  { to: "/app/attendance-report", label: "Attendance Report", icon: FileSpreadsheet, testid: "nav-attendance-report", perm: "can_manage_attendance", adminOnly: true },
-  { to: "/app/users", label: "User Control", icon: KeySquare, testid: "nav-users", perm: "can_manage_users", adminOnly: true },
-  { to: "/app/activity", label: "Activity History", icon: History, testid: "nav-activity", perm: "can_view_activity", adminOnly: true },
-  { to: "/app/form-builder", label: "Form Builder", icon: SlidersHorizontal, testid: "nav-form-builder", perm: null, adminOnly: true },
-  { to: "/app/subscription", label: "Subscription", icon: CreditCard, testid: "nav-subscription", perm: null, adminOnly: true },
-  { to: "/app/settings", label: "Control Panel", icon: SettingsIcon, testid: "nav-settings", perm: null, adminOnly: true },
+  { to: "/app/branches", label: "Branches", icon: Building2, testid: "nav-branches", perm: "can_manage_branches", adminOnly: false },
+  { to: "/app/attendance-admin", label: "Attendance Admin", icon: MapPin, testid: "nav-attendance-admin", perm: "can_manage_attendance" },
+  { to: "/app/attendance-report", label: "Attendance Report", icon: FileSpreadsheet, testid: "nav-attendance-report", perm: "can_view_attendance_report" },
+  { to: "/app/users", label: "User Control", icon: KeySquare, testid: "nav-users", perm: "can_manage_users" },
+  { to: "/app/activity", label: "Activity History", icon: History, testid: "nav-activity", perm: "can_view_activity" },
+  { to: "/app/form-builder", label: "Form Builder", icon: SlidersHorizontal, testid: "nav-form-builder", perm: "can_manage_form_builder" },
+  { to: "/app/subscription", label: "Subscription", icon: CreditCard, testid: "nav-subscription", perm: "can_manage_subscription" },
+  { to: "/app/settings", label: "Control Panel", icon: SettingsIcon, testid: "nav-settings", perm: "can_manage_settings" },
 ];
 
 function SubscriptionBanner({ user }) {
@@ -68,7 +68,6 @@ export default function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const logo = logoUrl(brand.school_logo_file_id);
   const items = allItems.filter((it) => {
-    if (it.adminOnly) return user?.role === "admin";
     if (!it.perm) return true;
     return hasPerm(user, it.perm);
   });

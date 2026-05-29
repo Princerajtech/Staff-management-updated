@@ -7,7 +7,7 @@ import os, io, uuid, math, json, logging, zipfile, secrets, string, bcrypt, jwt,
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any
 
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Request, Response, Query, Header
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Form, Request, Response, Query, Header, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -325,6 +325,13 @@ class UserPermissions(BaseModel):
     can_view_activity: bool = False
     can_mark_attendance: bool = True
     can_manage_attendance: bool = False
+    can_manage_branches: bool = False
+    can_view_attendance_report: bool = False
+    can_export_data: bool = False
+    can_manage_subscription: bool = False
+    can_view_dashboard_stats: bool = True
+    can_manage_form_builder: bool = False
+    can_manage_settings: bool = False
 
 class UserCreate(BaseModel):
     email: EmailStr; password: str; name: str
@@ -443,6 +450,8 @@ class OrgUpdate(BaseModel):
     user_limit: Optional[int] = None
     storage_limit_gb: Optional[float] = None
     notes: Optional[str] = None
+    unique_key: Optional[str] = None
+    feature_flags: Optional[Dict[str, bool]] = None
 
 class PlanIn(BaseModel):
     name: str
@@ -486,12 +495,19 @@ class AttendanceSettingsIn(BaseModel):
     present_until: str = "09:30"      # HH:MM
     short_leave_until: str = "10:30"  # HH:MM (between present_until and this = short_leave / late)
     half_day_until: str = "13:00"     # HH:MM (between short_leave_until and this = half_day)
+    absent_after: Optional[str] = "14:00"  # after this time → mark as absent (with optional remark)
+    # Check-out time slots
+    out_on_time_after: Optional[str] = "17:00"   # >= this → on-time out
+    out_half_day_before: Optional[str] = "13:00" # < this → half-day out
+    out_early_before: Optional[str] = "16:00"    # between this and on-time → early/short-out
     enabled: bool = True
 
 class AttendanceCheckIn(BaseModel):
     face_descriptor: List[float]
     lat: float
     lng: float
+    accuracy: Optional[float] = None  # GPS accuracy in meters
+    kind: Optional[str] = "in"        # in | out | break_start | break_end
 
 class FaceRegisterIn(BaseModel):
     staff_id: str
@@ -749,6 +765,13 @@ async def sa_update_org(oid: str, payload: OrgUpdate, sa: dict = Depends(get_cur
     update = {k: v for k, v in payload.model_dump().items() if v is not None}
     if "storage_limit_gb" in update:
         update["storage_limit_bytes"] = int(update["storage_limit_gb"] * 1024**3)
+    if "unique_key" in update:
+        new_key = update["unique_key"].strip().upper()
+        if not new_key or len(new_key) < 4:
+            raise HTTPException(400, "Unique key must be at least 4 chars")
+        exists = await db.organizations.find_one({"unique_key": new_key, "id": {"$ne": oid}})
+        if exists: raise HTTPException(400, "Unique key already in use")
+        update["unique_key"] = new_key
     update["updated_at"] = _now_iso()
     res = await db.organizations.update_one({"id": oid}, {"$set": update})
     if res.matched_count == 0: raise HTTPException(404, "Org not found")
@@ -890,6 +913,56 @@ async def sa_backup_org(oid: str, sa: dict = Depends(get_current_super_admin)):
     org = await db.organizations.find_one({"id": oid}, {"_id": 0})
     if not org: raise HTTPException(404, "Org not found")
     return await _build_backup_zip(oid, org_name=org.get("name", "org"))
+
+# ============ SUPER ADMIN: IMPERSONATE ORG ADMIN ============
+@api.post("/super-admin/organizations/{oid}/impersonate")
+async def sa_impersonate(oid: str, sa: dict = Depends(get_current_super_admin)):
+    org = await db.organizations.find_one({"id": oid})
+    if not org: raise HTTPException(404, "Org not found")
+    admin_u = await db.users.find_one({"org_id": oid, "role": "admin"}, sort=[("created_at", 1)])
+    if not admin_u:
+        raise HTTPException(404, "No admin user found for this organization")
+    token = create_access_token(admin_u["id"], admin_u.get("email") or "admin", oid,
+                                 extra={"impersonator": sa["id"]})
+    return {"access_token": token, "org_id": oid, "org_key": org.get("unique_key"),
+            "admin_email": admin_u.get("email"), "admin_name": admin_u.get("name")}
+
+# ============ SUPER ADMIN: SITE CONTENT (public website CMS) ============
+@api.get("/public/site-content")
+async def get_site_content():
+    doc = await db.site_content.find_one({"id": "default"}, {"_id": 0})
+    if not doc:
+        doc = {"id": "default"}
+    return doc
+
+@api.put("/super-admin/site-content")
+async def sa_set_site_content(payload: Dict[str, Any], sa: dict = Depends(get_current_super_admin)):
+    payload["id"] = "default"
+    payload["updated_at"] = _now_iso()
+    await db.site_content.update_one({"id": "default"}, {"$set": payload}, upsert=True)
+    return await db.site_content.find_one({"id": "default"}, {"_id": 0})
+
+@api.post("/super-admin/site-content/upload-image")
+async def sa_upload_site_image(slot: str = Form(...), file: UploadFile = File(...),
+                                sa: dict = Depends(get_current_super_admin)):
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "png"
+    if ext not in {"jpg","jpeg","png","webp","svg"}:
+        raise HTTPException(400, "Only image files allowed")
+    file_id = str(uuid.uuid4())
+    path = f"{APP_NAME}/_public/site_{slot}_{file_id}.{ext}"
+    data = await file.read()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(400, "Max 8MB")
+    result = put_object(path, data, file.content_type or "image/png")
+    rec = {"id": file_id, "org_id": None, "staff_id": None,
+           "doc_type": f"branding:site_{slot}",
+           "storage_path": result["path"], "original_filename": file.filename,
+           "content_type": file.content_type, "size": result.get("size", len(data)),
+           "is_deleted": False, "created_at": _now_iso()}
+    await db.files.insert_one(rec)
+    await db.site_content.update_one({"id": "default"},
+        {"$set": {f"{slot}_image_id": file_id, "updated_at": _now_iso()}}, upsert=True)
+    return {"file_id": file_id}
 
 # ============ STATS ============
 @api.get("/stats")
@@ -1437,7 +1510,6 @@ async def attendance_checkin(payload: AttendanceCheckIn, user: dict = Depends(ge
     # determine staff
     staff_id = user.get("staff_id")
     if not staff_id:
-        # try by email match
         st = await db.staff.find_one({"org_id": user["org_id"], "email": user.get("email","")})
         if st: staff_id = st["id"]
     if not staff_id:
@@ -1449,50 +1521,268 @@ async def attendance_checkin(payload: AttendanceCheckIn, user: dict = Depends(ge
         raise HTTPException(400, "Attendance not configured by admin")
     if not settings.get("enabled", True):
         raise HTTPException(400, "Attendance disabled by admin")
-    # location check
+    # location check (allow GPS accuracy buffer + 10m grace)
+    dist_m = 0.0
     if settings.get("location_lat") is not None and settings.get("location_lng") is not None:
-        dist = haversine_m(float(settings["location_lat"]), float(settings["location_lng"]),
-                           float(payload.lat), float(payload.lng))
-        if dist > float(settings.get("radius_meters", 100)):
-            raise HTTPException(403, f"Location Not Valid (distance {int(dist)}m, allowed {int(settings.get('radius_meters', 100))}m)")
+        dist_m = haversine_m(float(settings["location_lat"]), float(settings["location_lng"]),
+                             float(payload.lat), float(payload.lng))
+        allowed = float(settings.get("radius_meters", 100))
+        accuracy = float(payload.accuracy or 0)
+        # Buffer = GPS accuracy + 10m grace
+        effective_allowed = allowed + max(0, accuracy) + 10
+        if dist_m > effective_allowed:
+            raise HTTPException(403, f"Location Not Valid — you are {int(dist_m)}m away (allowed {int(allowed)}m). Move closer to the office.")
     # face check
     face = await db.face_descriptors.find_one({"staff_id": staff_id, "org_id": user["org_id"]})
     if not face:
         raise HTTPException(400, "Face Not Match — your face is not registered. Ask admin to register it.")
-    dist = euclidean(face["descriptor"], payload.face_descriptor)
-    if dist > FACE_MATCH_THRESHOLD:
-        raise HTTPException(403, f"Face Not Match (similarity Δ {dist:.3f}). Try again with good lighting.")
-    # already marked today?
+    fd = euclidean(face["descriptor"], payload.face_descriptor)
+    if fd > FACE_MATCH_THRESHOLD:
+        raise HTTPException(403, f"Face Not Match (similarity Δ {fd:.3f}). Try again with good lighting.")
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    existing = await db.attendance.find_one({"org_id": user["org_id"], "staff_id": staff_id, "date": today})
-    if existing:
-        raise HTTPException(400, "Attendance already marked for today")
-    # status by time
     now_dt = datetime.now(timezone.utc)
-    # use server local time as-is (HH:MM). For real apps you'd use org timezone.
     local = now_dt.strftime("%H:%M")
-    def _le(t1, t2): return t1 <= t2
-    status = "absent"
-    if _le(local, settings.get("present_until", "09:30")):
-        status = "present"
-    elif _le(local, settings.get("short_leave_until", "10:30")):
-        status = "short_leave"
-    elif _le(local, settings.get("half_day_until", "13:00")):
-        status = "half_day"
-    else:
-        status = "late"
-    rec = {
-        "id": str(uuid.uuid4()), "org_id": user["org_id"],
-        "staff_id": staff_id, "staff_name": staff.get("full_name"),
-        "date": today, "checkin_time": _now_iso(), "checkin_local": local,
-        "lat": payload.lat, "lng": payload.lng,
-        "face_distance": round(dist, 4), "status": status,
-        "by_user_id": user["id"],
+
+    kind = (payload.kind or "in").lower()
+    existing = await db.attendance.find_one({"org_id": user["org_id"], "staff_id": staff_id, "date": today})
+
+    if kind == "in":
+        if existing and existing.get("checkin_time"):
+            raise HTTPException(400, "Attendance already marked in today")
+        # status by time
+        status = "absent"
+        if _le_time(local, settings.get("present_until", "09:30")):
+            status = "present"
+        elif _le_time(local, settings.get("short_leave_until", "10:30")):
+            status = "short_leave"
+        elif _le_time(local, settings.get("half_day_until", "13:00")):
+            status = "half_day"
+        elif _le_time(local, settings.get("absent_after", "14:00") or "23:59"):
+            status = "late"
+        else:
+            status = "absent"
+        rec = {
+            "id": str(uuid.uuid4()), "org_id": user["org_id"],
+            "staff_id": staff_id, "staff_name": staff.get("full_name"),
+            "date": today, "checkin_time": _now_iso(), "checkin_local": local,
+            "lat": payload.lat, "lng": payload.lng, "accuracy": payload.accuracy,
+            "face_distance": round(fd, 4), "status": status,
+            "by_user_id": user["id"],
+            "checkout_time": None, "checkout_local": None,
+            "out_status": None, "remark": None,
+            "distance_m": int(dist_m),
+        }
+        await db.attendance.insert_one(rec)
+        rec.pop("_id", None)
+        await log_activity(user, "attendance_checkin", "attendance", rec["id"], f"{status} for {staff.get('full_name')}")
+        # WebSocket notify admins
+        await _notify_org(user["org_id"], {"type": "attendance.checkin", "staff_name": staff.get("full_name"),
+                                            "status": status, "time": local, "record": rec})
+        return rec
+
+    if kind == "out":
+        if not existing or not existing.get("checkin_time"):
+            raise HTTPException(400, "No check-in for today. Mark IN first.")
+        if existing.get("checkout_time"):
+            raise HTTPException(400, "Check-out already marked")
+        # compute out status by time
+        out_status = "on_time"
+        if _le_time(local, settings.get("out_half_day_before", "13:00") or "13:00"):
+            out_status = "half_day_out"
+        elif _le_time(local, settings.get("out_early_before", "16:00") or "16:00"):
+            out_status = "early_out"
+        elif _le_time(local, settings.get("out_on_time_after", "17:00") or "17:00"):
+            out_status = "early_out"
+        else:
+            out_status = "on_time"
+        upd = {"checkout_time": _now_iso(), "checkout_local": local,
+               "out_lat": payload.lat, "out_lng": payload.lng,
+               "out_face_distance": round(fd, 4), "out_status": out_status,
+               "out_distance_m": int(dist_m)}
+        await db.attendance.update_one({"id": existing["id"]}, {"$set": upd})
+        upd_rec = await db.attendance.find_one({"id": existing["id"]}, {"_id": 0})
+        await log_activity(user, "attendance_checkout", "attendance", existing["id"], f"out_{out_status} at {local}")
+        await _notify_org(user["org_id"], {"type": "attendance.checkout", "staff_name": staff.get("full_name"),
+                                            "out_status": out_status, "time": local, "record": upd_rec})
+        return upd_rec
+
+    if kind in ("break_start", "break_end"):
+        if not existing or not existing.get("checkin_time"):
+            raise HTTPException(400, "No check-in for today.")
+        breaks = existing.get("breaks") or []
+        if kind == "break_start":
+            breaks.append({"start_time": _now_iso(), "start_local": local,
+                           "start_lat": payload.lat, "start_lng": payload.lng,
+                           "end_time": None, "end_local": None})
+        else:
+            if not breaks or breaks[-1].get("end_time"):
+                raise HTTPException(400, "No active break to end")
+            breaks[-1]["end_time"] = _now_iso()
+            breaks[-1]["end_local"] = local
+            breaks[-1]["end_lat"] = payload.lat
+            breaks[-1]["end_lng"] = payload.lng
+        await db.attendance.update_one({"id": existing["id"]}, {"$set": {"breaks": breaks}})
+        await log_activity(user, f"attendance_{kind}", "attendance", existing["id"], local)
+        await _notify_org(user["org_id"], {"type": f"attendance.{kind}", "staff_name": staff.get("full_name"),
+                                            "time": local})
+        return await db.attendance.find_one({"id": existing["id"]}, {"_id": 0})
+
+    raise HTTPException(400, f"Unknown kind: {kind}")
+
+
+def _le_time(t1: str, t2: str) -> bool:
+    """Return True if HH:MM t1 <= t2."""
+    try:
+        return t1 <= t2
+    except Exception:
+        return False
+
+
+# ============ WEBSOCKET (live notifications) ============
+class _WSManager:
+    def __init__(self):
+        # org_id -> set of WebSocket
+        self.conns: Dict[str, set] = {}
+    async def connect(self, ws: WebSocket, org_id: str):
+        await ws.accept()
+        self.conns.setdefault(org_id, set()).add(ws)
+    def disconnect(self, ws: WebSocket, org_id: str):
+        if org_id in self.conns:
+            self.conns[org_id].discard(ws)
+    async def broadcast(self, org_id: str, message: dict):
+        dead = []
+        for ws in list(self.conns.get(org_id, set())):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(ws, org_id)
+
+ws_mgr = _WSManager()
+
+async def _notify_org(org_id: str, message: dict):
+    try:
+        await ws_mgr.broadcast(org_id, message)
+    except Exception:
+        pass
+
+@app.websocket("/api/ws/notify")
+async def ws_notify(ws: WebSocket, token: Optional[str] = Query(None)):
+    # auth via token
+    if not token:
+        await ws.close(code=1008); return
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except Exception:
+        await ws.close(code=1008); return
+    org_id = payload.get("org_id")
+    if not org_id:
+        await ws.close(code=1008); return
+    await ws_mgr.connect(ws, org_id)
+    try:
+        while True:
+            # keep alive — receive ping or any message
+            msg = await ws.receive_text()
+            if msg == "ping":
+                await ws.send_text("pong")
+    except WebSocketDisconnect:
+        ws_mgr.disconnect(ws, org_id)
+    except Exception:
+        ws_mgr.disconnect(ws, org_id)
+
+
+# ============ ADMIN: EDIT ATTENDANCE RECORD ============
+class AttendanceEditIn(BaseModel):
+    status: Optional[str] = None
+    out_status: Optional[str] = None
+    checkin_local: Optional[str] = None
+    checkout_local: Optional[str] = None
+    remark: Optional[str] = None
+
+@api.patch("/attendance/record/{rid}")
+async def edit_attendance(rid: str, payload: AttendanceEditIn, admin: dict = Depends(admin_only)):
+    rec = await db.attendance.find_one({"id": rid, "org_id": admin["org_id"]})
+    if not rec: raise HTTPException(404, "Record not found")
+    upd = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if upd:
+        upd["edited_by"] = admin["id"]; upd["edited_at"] = _now_iso()
+        await db.attendance.update_one({"id": rid}, {"$set": upd})
+    return await db.attendance.find_one({"id": rid}, {"_id": 0})
+
+class AttendanceManualIn(BaseModel):
+    staff_id: str
+    date: str          # YYYY-MM-DD
+    status: str = "absent"
+    checkin_local: Optional[str] = None
+    checkout_local: Optional[str] = None
+    out_status: Optional[str] = None
+    remark: Optional[str] = None
+
+@api.post("/attendance/manual")
+async def manual_attendance(payload: AttendanceManualIn, admin: dict = Depends(admin_only)):
+    staff = await db.staff.find_one({"id": payload.staff_id, "org_id": admin["org_id"]})
+    if not staff: raise HTTPException(404, "Staff not found")
+    existing = await db.attendance.find_one({"org_id": admin["org_id"], "staff_id": payload.staff_id, "date": payload.date})
+    doc = {
+        "org_id": admin["org_id"], "staff_id": payload.staff_id,
+        "staff_name": staff.get("full_name"), "date": payload.date,
+        "status": payload.status, "out_status": payload.out_status,
+        "checkin_local": payload.checkin_local, "checkout_local": payload.checkout_local,
+        "remark": payload.remark, "manual": True,
+        "by_user_id": admin["id"], "updated_at": _now_iso(),
     }
-    await db.attendance.insert_one(rec)
-    rec.pop("_id", None)
-    await log_activity(user, "attendance_checkin", "attendance", rec["id"], f"{status} for {staff.get('full_name')}")
-    return rec
+    if existing:
+        await db.attendance.update_one({"id": existing["id"]}, {"$set": doc})
+        return await db.attendance.find_one({"id": existing["id"]}, {"_id": 0})
+    doc["id"] = str(uuid.uuid4())
+    doc["created_at"] = _now_iso()
+    await db.attendance.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+# ============ STAFF LOCATION TRACKING ============
+class LocationPingIn(BaseModel):
+    lat: float
+    lng: float
+    accuracy: Optional[float] = None
+    inside_radius: Optional[bool] = None
+    is_break: Optional[bool] = False
+
+@api.post("/staff-location/ping")
+async def location_ping(payload: LocationPingIn, user: dict = Depends(get_current_user)):
+    staff_id = user.get("staff_id")
+    if not staff_id:
+        st = await db.staff.find_one({"org_id": user["org_id"], "email": user.get("email","")})
+        if st: staff_id = st["id"]
+    if not staff_id:
+        return {"ok": False, "reason": "no staff link"}
+    rec = {"org_id": user["org_id"], "staff_id": staff_id,
+           "lat": payload.lat, "lng": payload.lng,
+           "accuracy": payload.accuracy, "inside_radius": payload.inside_radius,
+           "is_break": payload.is_break,
+           "at": _now_iso()}
+    await db.staff_location.update_one({"org_id": user["org_id"], "staff_id": staff_id},
+                                        {"$set": rec}, upsert=True)
+    await db.staff_location_history.insert_one({**rec, "id": str(uuid.uuid4())})
+    # notify admins if outside radius (not break)
+    if payload.inside_radius is False and not payload.is_break:
+        await _notify_org(user["org_id"], {"type": "location.outside", "staff_id": staff_id,
+                                            "at": rec["at"]})
+    return {"ok": True}
+
+@api.get("/staff-location/latest")
+async def location_latest(admin: dict = Depends(admin_only)):
+    items = await db.staff_location.find({"org_id": admin["org_id"]}, {"_id": 0}).to_list(500)
+    # enrich with staff name
+    for it in items:
+        s = await db.staff.find_one({"id": it["staff_id"]}, {"_id": 0, "full_name": 1, "staff_code": 1, "branch": 1})
+        if s:
+            it["staff_name"] = s.get("full_name")
+            it["staff_code"] = s.get("staff_code")
+            it["branch"] = s.get("branch")
+    return items
 
 @api.get("/attendance/today")
 async def attendance_today(user: dict = Depends(get_current_user)):
@@ -1521,6 +1811,43 @@ async def attendance_records(date: Optional[str] = None, staff_id: Optional[str]
     if date: q["date"] = date
     if staff_id: q["staff_id"] = staff_id
     return await db.attendance.find(q, {"_id": 0}).sort("checkin_time", -1).to_list(2000)
+
+# ============ STAFF SELF ============
+@api.get("/me/staff-profile")
+async def me_staff_profile(user: dict = Depends(get_current_user)):
+    sid = user.get("staff_id")
+    if not sid:
+        st = await db.staff.find_one({"org_id": user["org_id"], "email": user.get("email","")})
+        if st: sid = st["id"]
+    if not sid:
+        return {"linked": False}
+    staff = await db.staff.find_one({"id": sid, "org_id": user["org_id"]}, {"_id": 0})
+    if not staff: return {"linked": False}
+    files = await db.files.find({"staff_id": sid, "org_id": user["org_id"], "is_deleted": False},
+                                 {"_id": 0}).to_list(50)
+    return {"linked": True, "staff": staff, "files": files}
+
+@api.get("/me/attendance-summary")
+async def me_attendance_summary(start: Optional[str] = None, end: Optional[str] = None,
+                                 user: dict = Depends(get_current_user)):
+    sid = user.get("staff_id")
+    if not sid:
+        st = await db.staff.find_one({"org_id": user["org_id"], "email": user.get("email","")})
+        if st: sid = st["id"]
+    if not sid: return {"linked": False}
+    today = datetime.now(timezone.utc).date()
+    if not start: start = today.replace(day=1).strftime("%Y-%m-%d")
+    if not end: end = today.strftime("%Y-%m-%d")
+    q = {"org_id": user["org_id"], "staff_id": sid, "date": {"$gte": start, "$lte": end}}
+    records = await db.attendance.find(q, {"_id": 0}).sort("date", 1).to_list(500)
+    tally = {"present": 0, "late": 0, "short_leave": 0, "half_day": 0, "absent": 0}
+    for r in records:
+        st_ = r.get("status") or "absent"
+        if st_ in tally: tally[st_] += 1
+    dates = _month_dates(start, end)
+    marked = sum(tally.values())
+    tally["leaves"] = max(0, len(dates) - marked)
+    return {"linked": True, "records": records, "tally": tally, "start": start, "end": end, "total_days": len(dates)}
 
 # ============ PAYMENT (Razorpay / PayU / Manual) ============
 @api.get("/payment-config")

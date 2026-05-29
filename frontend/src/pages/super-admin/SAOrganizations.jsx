@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import saApi from "@/lib/saApi";
-import { Building2, Plus, KeyRound, Eye, RefreshCw } from "lucide-react";
+import { Building2, Plus, KeyRound, Eye, RefreshCw, ExternalLink, Edit3 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -65,12 +65,34 @@ export default function SAOrganizations() {
     } catch (err) { toast.error(formatApiError(err.response?.data?.detail)); }
   };
 
+  const editKey = async (org) => {
+    const newKey = window.prompt(`Manually set new unique key for ${org.name}`, org.unique_key);
+    if (!newKey || newKey.trim().toUpperCase() === org.unique_key) return;
+    try {
+      const { data } = await saApi.patch(`/super-admin/organizations/${org.id}`, { unique_key: newKey });
+      toast.success(`Key updated to ${data.unique_key}`);
+      load();
+    } catch (err) { toast.error(formatApiError(err.response?.data?.detail)); }
+  };
+
+  const nav = useNavigate();
+  const openOrgDashboard = async (oid) => {
+    try {
+      const { data } = await saApi.post(`/super-admin/organizations/${oid}/impersonate`);
+      // store the impersonation token & redirect
+      localStorage.setItem("vault_token", data.access_token);
+      localStorage.setItem("vault_impersonating", "1");
+      toast.success(`Opening as ${data.admin_name}…`);
+      window.location.href = "/app";
+    } catch (err) { toast.error(formatApiError(err.response?.data?.detail)); }
+  };
+
   return (
-    <div className="p-8 max-w-[1400px]" data-testid="sa-organizations">
+    <div className="p-4 md:p-8 max-w-[1400px]" data-testid="sa-organizations">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-7">
         <div>
           <div className="text-[11px] tracking-[0.3em] uppercase text-[#1a3c5a]/70 font-semibold">Tenants</div>
-          <h1 className="font-display text-4xl font-black text-[#0f172a] mt-2">Organizations</h1>
+          <h1 className="font-display text-3xl md:text-4xl font-black text-[#0f172a] mt-2">Organizations</h1>
         </div>
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
@@ -107,16 +129,16 @@ export default function SAOrganizations() {
         </Dialog>
       </div>
 
-      <div className="vault-card overflow-hidden">
+      <div className="vault-card overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left">
             <tr>
               <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Org</th>
               <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Key</th>
               <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Status</th>
-              <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Users</th>
-              <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Storage</th>
-              <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Renew</th>
+              <th className="px-4 py-3 text-[11px] tracking-wider uppercase hidden md:table-cell">Users</th>
+              <th className="px-4 py-3 text-[11px] tracking-wider uppercase hidden md:table-cell">Storage</th>
+              <th className="px-4 py-3 text-[11px] tracking-wider uppercase hidden md:table-cell">Renew</th>
               <th className="px-4 py-3 text-[11px] tracking-wider uppercase">Actions</th>
             </tr>
           </thead>
@@ -137,17 +159,23 @@ export default function SAOrganizations() {
                 <td className="px-4 py-3 font-mono text-xs">
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-1 rounded bg-slate-100">{o.unique_key}</span>
+                    <button onClick={()=>editKey(o)} title="Edit key" className="text-slate-400 hover:text-[#1a3c5a]" data-testid={`org-edit-key-${o.unique_key}`}><Edit3 className="w-3.5 h-3.5" /></button>
                     <button onClick={()=>regenKey(o.id)} title="Regenerate" className="text-slate-400 hover:text-[#1a3c5a]" data-testid={`org-regen-${o.unique_key}`}><RefreshCw className="w-3.5 h-3.5" /></button>
                   </div>
                 </td>
                 <td className="px-4 py-3">{statusBadge(o.status)}</td>
-                <td className="px-4 py-3">{o.current_user_count || 0} / {o.user_limit}</td>
-                <td className="px-4 py-3">{formatBytes(o.current_storage_bytes)} / {o.storage_limit_gb} GB</td>
-                <td className="px-4 py-3 text-xs text-slate-500">{o.subscription_end ? new Date(o.subscription_end).toLocaleDateString() : "—"}</td>
+                <td className="px-4 py-3 hidden md:table-cell">{o.current_user_count || 0} / {o.user_limit}</td>
+                <td className="px-4 py-3 hidden md:table-cell">{formatBytes(o.current_storage_bytes)} / {o.storage_limit_gb} GB</td>
+                <td className="px-4 py-3 text-xs text-slate-500 hidden md:table-cell">{o.subscription_end ? new Date(o.subscription_end).toLocaleDateString() : "—"}</td>
                 <td className="px-4 py-3">
-                  <Link to={`/super-admin/organizations/${o.id}`} className="inline-flex items-center gap-1 text-[#1a3c5a] font-semibold text-xs hover:underline" data-testid={`org-view-${o.unique_key}`}>
-                    <Eye className="w-3.5 h-3.5" /> Manage
-                  </Link>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Link to={`/super-admin/organizations/${o.id}`} className="inline-flex items-center gap-1 text-[#1a3c5a] font-semibold text-xs hover:underline" data-testid={`org-view-${o.unique_key}`}>
+                      <Eye className="w-3.5 h-3.5" /> Manage
+                    </Link>
+                    <button onClick={()=>openOrgDashboard(o.id)} className="inline-flex items-center gap-1 text-emerald-700 font-semibold text-xs hover:underline" data-testid={`org-open-${o.unique_key}`}>
+                      <ExternalLink className="w-3.5 h-3.5" /> Open
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

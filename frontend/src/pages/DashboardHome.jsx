@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "@/lib/api";
 import { Users, FileCheck2, AlertTriangle, UserCheck, UserX, Archive, ArrowRight, FileSymlink } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
+import StaffDashboard from "@/pages/StaffDashboard";
 
 const StatCard = ({ icon: Icon, label, value, accent, testid }) => (
   <div className="vault-card stat-card p-6" data-testid={testid}>
@@ -18,8 +20,19 @@ const StatCard = ({ icon: Icon, label, value, accent, testid }) => (
 );
 
 export default function DashboardHome() {
+  const { user } = useAuth();
   const [stats, setStats] = useState(null);
-  useEffect(() => { api.get("/stats").then((r) => setStats(r.data)).catch(() => {}); }, []);
+
+  // If the user is a non-admin staff with no admin permissions, show staff dashboard
+  const isStaffOnly = user && user.role !== "admin" && !user.permissions?.can_view_records;
+
+  useEffect(() => {
+    if (!isStaffOnly) api.get("/stats").then((r) => setStats(r.data)).catch(() => {});
+  }, [isStaffOnly]);
+
+  if (isStaffOnly) {
+    return <StaffDashboard />;
+  }
 
   return (
     <div className="p-8 md:p-10 max-w-[1400px]" data-testid="dashboard-home">

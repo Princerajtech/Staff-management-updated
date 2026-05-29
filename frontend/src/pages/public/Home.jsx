@@ -115,12 +115,12 @@ export default function Home() {
 
       {/* CTA */}
       <section className="max-w-5xl mx-auto px-6 py-20">
-        <div className="vault-card p-10 md:p-14 text-center bg-gradient-to-br from-[#1a3c5a] to-[#0e2236] text-white">
-          <h3 className="font-display text-3xl md:text-4xl font-black">Ready to digitalize your organization?</h3>
-          <p className="text-white/70 mt-3 max-w-xl mx-auto">Pick a plan, get your unique key, onboard your team in minutes.</p>
+        <div className="rounded-2xl shadow-lg p-10 md:p-14 text-center text-white" style={{ background: "linear-gradient(135deg, #1a3c5a 0%, #0e2236 100%)" }}>
+          <h3 className="font-display text-3xl md:text-4xl font-black text-white">Ready to digitalize your organization?</h3>
+          <p className="text-white/80 mt-3 max-w-xl mx-auto text-base">Pick a plan, get your unique key, onboard your team in minutes.</p>
           <div className="mt-7 flex flex-wrap gap-3 justify-center">
             <Link to="/pricing" className="inline-flex items-center gap-2 px-6 h-12 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#0e2236] font-bold" data-testid="footer-cta-pricing">View Pricing</Link>
-            <Link to="/login" className="inline-flex items-center gap-2 px-6 h-12 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white font-semibold">Existing Org Login</Link>
+            <Link to="/login" className="inline-flex items-center gap-2 px-6 h-12 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white font-semibold">Existing Org Login</Link>
           </div>
         </div>
       </section>

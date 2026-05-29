@@ -13,6 +13,7 @@ export default function SuperAdminLayout() {
     { to: "/super-admin/plans", label: "Plans", icon: Tag, testid: "sa-nav-plans" },
     { to: "/super-admin/payment-config", label: "Payment Config", icon: CreditCard, testid: "sa-nav-payment" },
     { to: "/super-admin/payment-requests", label: "Payment Requests", icon: BadgeIndianRupee, testid: "sa-nav-payment-requests" },
+    { to: "/super-admin/site-content", label: "Site Content", icon: Globe, testid: "sa-nav-site-content" },
     { to: "/super-admin/activity", label: "Global Activity", icon: Activity, testid: "sa-nav-activity" },
   ];
   const Body = (

@@ -20,12 +20,26 @@ const PERM_LABELS = {
   can_restore: "Restore from Bin",
   can_issue_docs: "Issue Documents",
   can_view_activity: "View Activity History",
+  can_mark_attendance: "Mark Attendance (own)",
+  can_manage_attendance: "Manage Attendance",
+  can_manage_branches: "Manage Branches",
+  can_view_attendance_report: "View Attendance Report",
+  can_export_data: "Export Data (Excel)",
+  can_manage_subscription: "Manage Subscription",
+  can_view_dashboard_stats: "View Dashboard Stats",
+  can_manage_form_builder: "Manage Form Builder",
+  can_manage_settings: "Manage Settings",
 };
 
 const defaultPerms = {
-  can_add_staff: true, can_edit_staff: true, can_delete_staff: false,
-  can_view_records: true, can_backup: false, can_manage_users: false,
+  can_add_staff: false, can_edit_staff: false, can_delete_staff: false,
+  can_view_records: false, can_backup: false, can_manage_users: false,
   can_restore: false, can_issue_docs: false, can_view_activity: false,
+  can_mark_attendance: true, can_manage_attendance: false,
+  can_manage_branches: false, can_view_attendance_report: false,
+  can_export_data: false, can_manage_subscription: false,
+  can_view_dashboard_stats: true, can_manage_form_builder: false,
+  can_manage_settings: false,
 };
 
 export default function UserControl() {
